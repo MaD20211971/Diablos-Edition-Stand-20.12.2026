@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="purple_200">#FFFFE566</color>
+    <color name="purple_500">#FFD41122</color>
+    <color name="purple_700">#FF990B17</color>
+    <color name="teal_200">#FFFFD000</color>
+    <color name="teal_700">#FFC79F00</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+    <color name="obsidian_bg">#FF050505</color>
+    <color name="electric_cyan">#FFFFD000</color>
+    <color name="charcoal_bg">#FF050505</color>
+    <color name="cinema_crimson">#FFD41122</color>
+</resources>

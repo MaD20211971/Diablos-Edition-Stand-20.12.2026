@@ -1,0 +1,8 @@
+{
+  "name": "13.12.2026 neu Diablos Edition GUI RED machen 13.12.2026 Kool TV2 Live von Kool, Filme Serien von Mega Final. CAST",
+  "description": "LiveTV von Kool, Filme und Serien von Mega, mit allen Top Features, alles funktioniert einwand frei. Übersichtlicher TV-Programmführer und Live-Sender-Navigator im dunklen Design mit EPG-Zeitachse, Favoriten und Erinnerungen.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
