@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -1285,9 +1286,10 @@ private fun SeriesDetailScreen(
                     }
 
                     Column(modifier = Modifier.weight(1f)) {
+                        val uiSpec = com.example.ui.scale.LocalResponsiveUiSpec.current
                         Text(
                             text = series.title,
-                            fontSize = 18.sp,
+                            fontSize = uiSpec.detailTitleSp.sp,
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary,
                             maxLines = 2,
@@ -1413,12 +1415,13 @@ private fun SeriesDetailScreen(
 
                 // Description
                 if (!series.description.isNullOrBlank()) {
+                    val uiSpec = com.example.ui.scale.LocalResponsiveUiSpec.current
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
                         text = series.description,
-                        fontSize = 12.sp,
-                        color = TextSecondary,
-                        lineHeight = 17.sp
+                        fontSize = uiSpec.detailBodySp.sp,
+                        color = TextPrimary.copy(alpha = 0.92f),
+                        lineHeight = uiSpec.detailBodyLineHeightSp.sp
                     )
                 }
             }
@@ -1911,19 +1914,21 @@ private fun EpisodeDetailDialog(
     onMarkWatched: (Boolean) -> Unit,
     onDownload: () -> Unit
 ) {
+    val uiSpec = com.example.ui.scale.LocalResponsiveUiSpec.current
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.widthIn(max = uiSpec.detailSheetMaxWidthDp.dp),
         title = {
             Column {
                 Text(
                     text = seriesTitle,
-                    fontSize = 13.sp,
+                    fontSize = 14.sp,
                     color = GoldLight,
                     fontWeight = FontWeight.Medium
                 )
                 Text(
                     text = "Staffel ${episode.seasonNumber} Episode ${episode.episodeNumber}: ${episode.title}",
-                    fontSize = 16.sp,
+                    fontSize = uiSpec.detailTitleSp.sp,
                     fontWeight = FontWeight.Bold,
                     color = TextPrimary
                 )
@@ -1934,9 +1939,9 @@ private fun EpisodeDetailDialog(
                 if (!episode.description.isNullOrBlank()) {
                     Text(
                         text = episode.description,
-                        fontSize = 12.sp,
-                        color = TextSecondary,
-                        lineHeight = 16.sp
+                        fontSize = uiSpec.detailBodySp.sp,
+                        color = TextPrimary.copy(alpha = 0.92f),
+                        lineHeight = uiSpec.detailBodyLineHeightSp.sp
                     )
                 }
 

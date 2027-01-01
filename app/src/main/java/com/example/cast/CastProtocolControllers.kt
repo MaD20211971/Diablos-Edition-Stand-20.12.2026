@@ -82,7 +82,7 @@ object DlnaCastController {
             mimeType = endpoint.mimeType,
             isLive = endpoint.isLive,
             isAudioOnly = endpoint.isAudioOnly,
-            posterUrl = endpoint.posterUrl
+            posterUrl = endpoint.localArtUrl?.takeIf { it.isNotBlank() } ?: endpoint.posterUrl
         )
     }
 
@@ -440,6 +440,13 @@ object CastV2DirectController {
             .put("metadataType", if (endpoint.isAudioOnly) 3 else 0)
             .put("title", endpoint.title)
             .put("subtitle", endpoint.subtitle)
+        val castArtUrl = endpoint.localArtUrl?.takeIf { it.isNotBlank() } ?: endpoint.posterUrl
+        if (castArtUrl.startsWith("http", ignoreCase = true)) {
+            metadataObj.put(
+                "images",
+                org.json.JSONArray().put(JSONObject().put("url", castArtUrl))
+            )
+        }
         val mediaObj = JSONObject()
             .put("contentId", endpoint.streamUrl)
             .put("streamType", if (endpoint.isLive) "LIVE" else "BUFFERED")

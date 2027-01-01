@@ -1179,12 +1179,14 @@ fun MovieExplorer(
                                 )
 
                                 if (!movie.plot.isNullOrBlank()) {
+                                    val uiSpec = com.example.ui.scale.LocalResponsiveUiSpec.current
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
                                         text = movie.plot,
-                                        fontSize = 11.sp,
-                                        color = TextSecondary,
-                                        maxLines = 2,
+                                        fontSize = if (uiSpec.isLargeScreen) uiSpec.detailBodySp.sp else 12.sp,
+                                        lineHeight = if (uiSpec.isLargeScreen) uiSpec.detailBodyLineHeightSp.sp else 16.sp,
+                                        color = TextPrimary.copy(alpha = 0.88f),
+                                        maxLines = if (uiSpec.isLargeScreen) 4 else 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }

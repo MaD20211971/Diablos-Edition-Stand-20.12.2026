@@ -255,8 +255,13 @@ fun SettingsScreen(
             item(key = "header_playback_group") {
                 Spacer(modifier = Modifier.height(2.dp))
                 SectionTitleRow(
-                    title = "Wiedergabe"
+                    title = "Wiedergabe",
+                    countBadge = "V.7.0"
                 )
+            }
+
+            item(key = "section_ui_scale") {
+                com.example.ui.scale.UiScaleSettingsCard(isEnglish = false)
             }
 
             if (isWideLayout) {

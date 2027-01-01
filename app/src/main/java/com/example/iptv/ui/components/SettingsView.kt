@@ -1542,6 +1542,10 @@ fun SettingsView(
         }
 
         item {
+            com.example.ui.scale.UiScaleSettingsCard(isEnglish = isEnglish)
+        }
+
+        item {
             com.example.player.VideoDecoderSettingsCard(isEnglish = isEnglish)
         }
 

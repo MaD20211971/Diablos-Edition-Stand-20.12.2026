@@ -2535,7 +2535,11 @@ class KoolTvViewModel(
                     resolvingStreamLabel = null,
                     activeStream = stream,
                     activeVodPlaybackContext = vodContext,
-                    isPlayerFullscreen = current.isPlayerFullscreen || isTvDevice,
+                    isPlayerFullscreen = if (stream.isRadio) {
+                        current.isPlayerFullscreen && current.activeStream?.isRadio == true
+                    } else {
+                        true
+                    },
                     browseOverlayTab = null,
                     inspectedChannelId = null,
                     inspectedProgramId = null,
@@ -2864,7 +2868,11 @@ class KoolTvViewModel(
             current.copy(
                 activeStream = localStream,
                 activeVodPlaybackContext = null,
-                isPlayerFullscreen = current.isPlayerFullscreen || isTvDevice,
+                isPlayerFullscreen = if (isRadioRec) {
+                    current.isPlayerFullscreen && current.activeStream?.isRadio == true
+                } else {
+                    true
+                },
                 browseOverlayTab = null,
                 inspectedChannelId = null,
                 inspectedProgramId = null,

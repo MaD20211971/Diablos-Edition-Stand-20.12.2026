@@ -16,8 +16,8 @@ android {
     applicationId = "iptv.kool666.diablos.edition.dbntkp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 667
-    versionName = "V.6.67"
+    versionCode = 700
+    versionName = "V.7.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

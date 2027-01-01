@@ -16,14 +16,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.TvChannel
 import com.example.domain.model.TvProgram
+import com.example.ui.scale.LocalResponsiveUiSpec
+import com.example.ui.scale.ResponsiveUiSpec
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.CharcoalBorder
 import com.example.ui.theme.CharcoalCard
@@ -48,6 +55,7 @@ import com.example.ui.theme.LivePulseRed
 import com.example.ui.theme.TextIvory
 import com.example.ui.theme.TextMutedGray
 import com.example.ui.theme.TextWarmGray
+import kotlinx.coroutines.delay
 
 @Composable
 fun EpgTimelineScreen(
@@ -56,6 +64,18 @@ fun EpgTimelineScreen(
     onInspectProgram: (String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val uiSpec = LocalResponsiveUiSpec.current
+
+    // Auto-update remaining minutes & progress bars every 30s without requiring a manual reload.
+    var liveEpochSec by remember(currentEpochSec) { mutableLongStateOf(currentEpochSec) }
+    LaunchedEffect(currentEpochSec) {
+        liveEpochSec = currentEpochSec
+        while (true) {
+            delay(30_000L)
+            liveEpochSec = System.currentTimeMillis() / 1000L
+        }
+    }
+
     val channelsWithEpg = remember(channels) {
         channels.filter { it.programs.isNotEmpty() }.distinctBy { it.id }
     }
@@ -73,10 +93,25 @@ fun EpgTimelineScreen(
         modifier = modifier
             .fillMaxWidth()
             .testTag("epg_timeline_list"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(
+            horizontal = if (uiSpec.isLargeScreen) 24.dp else 16.dp,
+            vertical = 12.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(if (uiSpec.isLargeScreen) 16.dp else 12.dp)
     ) {
-        items(channelsWithEpg, key = { it.id }, contentType = { "epg_channel_row" }) { channel ->
+        itemsIndexed(
+            items = channelsWithEpg,
+            key = { _, item -> item.id },
+            contentType = { _, _ -> "epg_channel_row" }
+        ) { _, channel ->
+            val uniquePrograms = remember(channel.programs) {
+                channel.programs.distinctBy { it.id }
+            }
+            val currentIdx = uniquePrograms.indexOfFirst { it.isRunningAt(liveEpochSec) }
+            val currentProgram = uniquePrograms.getOrNull(currentIdx)
+            val nextProgram = if (currentIdx >= 0) uniquePrograms.getOrNull(currentIdx + 1) else null
+            val remainingMin = currentProgram?.remainingMinutesAt(liveEpochSec) ?: 0
+
             Surface(
                 color = CharcoalCard,
                 shape = RoundedCornerShape(18.dp),
@@ -87,7 +122,7 @@ fun EpgTimelineScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(14.dp)
+                        .padding(if (uiSpec.isLargeScreen) 18.dp else 14.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -119,7 +154,11 @@ fun EpgTimelineScreen(
                             }
                             Text(
                                 text = channel.name,
-                                style = MaterialTheme.typography.titleMedium,
+                                style = if (uiSpec.isLargeScreen) {
+                                    MaterialTheme.typography.titleLarge
+                                } else {
+                                    MaterialTheme.typography.titleMedium
+                                },
                                 fontWeight = FontWeight.Bold,
                                 color = TextIvory,
                                 maxLines = 1,
@@ -127,37 +166,75 @@ fun EpgTimelineScreen(
                             )
                         }
 
-                        if (channel.group.isNotBlank()) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                color = CharcoalElevated,
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Text(
-                                    text = channel.group,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = TextWarmGray,
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (remainingMin > 0) {
+                                Surface(
+                                    color = ChampagneGold.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .border(1.dp, ChampagneGold.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                        .testTag("epg_channel_remaining_${channel.id}")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.remaining_minutes_format, remainingMin),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ChampagneGold,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            if (channel.group.isNotBlank()) {
+                                Surface(
+                                    color = CharcoalElevated,
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = channel.group,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextWarmGray,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    val uniquePrograms = remember(channel.programs) {
-                        channel.programs.distinctBy { it.id }
+                    if (uiSpec.epgShowNextUpHint && nextProgram != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Danach: ${nextProgram.formattedStartTime} – ${nextProgram.title}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextWarmGray,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
+                    Spacer(modifier = Modifier.height(12.dp))
+
                     LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (uiSpec.isLargeScreen) 14.dp else 10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(uniquePrograms, key = { it.id }, contentType = { "epg_program_block" }) { program ->
+                        itemsIndexed(
+                            items = uniquePrograms,
+                            key = { _, item -> item.id },
+                            contentType = { _, _ -> "epg_program_block" }
+                        ) { index, program ->
+                            val isLive = program.isRunningAt(liveEpochSec)
+                            val upcoming = if (isLive) uniquePrograms.getOrNull(index + 1) else null
                             EpgProgramBlock(
                                 program = program,
-                                isLiveNow = program.isRunningAt(currentEpochSec),
+                                isLiveNow = isLive,
+                                currentEpochSec = liveEpochSec,
+                                nextProgramTitle = upcoming?.title,
+                                uiSpec = uiSpec,
                                 onClick = { onInspectProgram(channel.id, program.id) }
                             )
                         }
@@ -172,10 +249,17 @@ fun EpgTimelineScreen(
 private fun EpgProgramBlock(
     program: TvProgram,
     isLiveNow: Boolean,
+    currentEpochSec: Long,
+    nextProgramTitle: String?,
+    uiSpec: ResponsiveUiSpec,
     onClick: () -> Unit
 ) {
-    val blockWidth = (program.durationMinutes * 2.4f).coerceIn(176f, 276f).dp
+    val blockWidth = (program.durationMinutes * uiSpec.epgWidthPerMinuteDp)
+        .coerceIn(uiSpec.epgMinBlockWidthDp, uiSpec.epgMaxBlockWidthDp)
+        .dp
     val borderColor = if (isLiveNow) CinemaCrimsonBright else CharcoalBorder
+    val remainingMin = if (isLiveNow) program.remainingMinutesAt(currentEpochSec) else 0
+    val progress = if (isLiveNow) program.progressAt(currentEpochSec).coerceIn(0f, 1f) else 0f
 
     val blockShape = RoundedCornerShape(14.dp)
     Surface(
@@ -188,7 +272,7 @@ private fun EpgProgramBlock(
                 if (isLiveNow) {
                     Brush.linearGradient(
                         colors = listOf(
-                            CinemaCrimson.copy(alpha = 0.24f),
+                            CinemaCrimson.copy(alpha = 0.26f),
                             CharcoalElevated
                         )
                     )
@@ -205,7 +289,7 @@ private fun EpgProgramBlock(
             .clickable(onClick = onClick)
             .testTag("epg_block_${program.id}")
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(if (uiSpec.isLargeScreen) 15.dp else 12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -213,7 +297,7 @@ private fun EpgProgramBlock(
             ) {
                 Text(
                     text = program.formattedTimeRange,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = if (isLiveNow) CinemaCrimsonBright else ChampagneGold,
                     maxLines = 1
@@ -226,11 +310,11 @@ private fun EpgProgramBlock(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(5.dp)
+                                    .size(6.dp)
                                     .clip(CircleShape)
                                     .background(Color.White)
                             )
@@ -246,33 +330,81 @@ private fun EpgProgramBlock(
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            if (isLiveNow && remainingMin > 0) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.remaining_minutes_format, remainingMin),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = ChampagneGold,
+                        maxLines = 1,
+                        modifier = Modifier.testTag("epg_remaining_${program.id}")
+                    )
+                    Text(
+                        text = "${(progress * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextWarmGray,
+                        maxLines = 1
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                LinearProgressIndicator(
+                    progress = { progress },
+                    color = CinemaCrimsonBright,
+                    trackColor = CharcoalBorder.copy(alpha = 0.65f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
 
             Text(
                 text = program.title,
-                style = MaterialTheme.typography.titleSmall,
+                style = if (uiSpec.isLargeScreen) {
+                    MaterialTheme.typography.titleMedium
+                } else {
+                    MaterialTheme.typography.titleSmall
+                },
                 fontWeight = FontWeight.Bold,
                 color = TextIvory,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
 
+            Spacer(modifier = Modifier.height(4.dp))
             if (program.description.isNotBlank()) {
-                Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = program.description,
                     style = MaterialTheme.typography.bodySmall,
                     color = TextWarmGray,
-                    maxLines = 1,
+                    maxLines = uiSpec.epgDescriptionMaxLines,
                     overflow = TextOverflow.Ellipsis
                 )
             } else {
-                Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    text = "${program.durationMinutes} Min.",
+                    text = "Laufzeit: ${program.durationMinutes} Min.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMutedGray,
                     maxLines = 1
+                )
+            }
+
+            if (isLiveNow && !nextProgramTitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Gleich danach: $nextProgramTitle",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ChampagneGold.copy(alpha = 0.9f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

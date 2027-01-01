@@ -575,7 +575,7 @@ class TvLightViewModel(
 
     fun playRecordingInExoPlayer(
         recording: RecordedVideoItem,
-        enterFullscreen: Boolean = false
+        enterFullscreen: Boolean = true
     ) {
         playerFeatureState.update { prev ->
             prev.copy(
@@ -704,7 +704,7 @@ class TvLightViewModel(
     fun playChannelInExoPlayer(
         channel: TvChannelItem,
         openPlayerSection: Boolean = true,
-        enterFullscreen: Boolean = false,
+        enterFullscreen: Boolean = true,
         sourceLabel: String = "Senderwahl"
     ) {
         viewModelScope.launch {

@@ -290,5 +290,184 @@ class CastCompatibilityUnitTest {
         assertEquals("urn:x-cast:com.google.cast.tp.heartbeat", frame.namespace)
         assertEquals("{\"type\":\"PONG\"}", frame.payload)
     }
-}
 
+    @Test
+    fun radioDlnaHardening_stripsIcyHeadersNormalizesMimeAndDetectsCodecs() {
+        val cleaned = CastLanMediaServer.stripIcyMetadataHeaders(
+            mapOf(
+                "User-Agent" to "KoolTVMeGa5/5.0",
+                "Icy-MetaData" to "1",
+                "icy-metadata" to "1"
+            )
+        )
+        assertEquals(mapOf("User-Agent" to "KoolTVMeGa5/5.0"), cleaned)
+
+        assertTrue(
+            CastLanMediaServer.inferIsAudioStream(
+                streamUrl = "https://stream.example.invalid/live/channel1",
+                declaredMime = null,
+                codecHint = "MP3"
+            )
+        )
+        assertEquals(
+            "audio/mpeg",
+            CastLanMediaServer.inferCastMimeType(
+                streamUrl = "https://stream.example.invalid/live/channel1",
+                isLive = true,
+                declaredMime = null,
+                isAudioOnly = true,
+                codecHint = "MP3"
+            )
+        )
+        assertEquals(
+            "audio/aac",
+            CastLanMediaServer.inferCastMimeType(
+                streamUrl = "https://stream.example.invalid/live/channel2",
+                isLive = true,
+                declaredMime = null,
+                isAudioOnly = true,
+                codecHint = "AAC+"
+            )
+        )
+        assertEquals(
+            "audio/ogg",
+            CastLanMediaServer.inferCastMimeType(
+                streamUrl = "https://stream.example.invalid/live/channel3",
+                isLive = true,
+                declaredMime = null,
+                isAudioOnly = true,
+                codecHint = "OGG"
+            )
+        )
+        assertEquals(
+            "audio/flac",
+            CastLanMediaServer.inferCastMimeType(
+                streamUrl = "https://stream.example.invalid/live/channel4",
+                isLive = true,
+                declaredMime = null,
+                isAudioOnly = true,
+                codecHint = "FLAC"
+            )
+        )
+        assertEquals(
+            "application/vnd.apple.mpegurl",
+            CastLanMediaServer.inferCastMimeType(
+                streamUrl = "https://stream.example.invalid/radio/live.m3u8",
+                isLive = true,
+                declaredMime = null,
+                isAudioOnly = true,
+                codecHint = "HLS"
+            )
+        )
+
+        assertEquals("audio/mpeg", CastLanMediaServer.normalizeAudioMimeType("audio/x-mp3", "audio/aac"))
+        assertEquals("audio/mpeg", CastLanMediaServer.normalizeAudioMimeType("audio/mp3; charset=utf-8", "audio/aac"))
+        assertEquals("audio/aac", CastLanMediaServer.normalizeAudioMimeType("audio/aacp", "audio/mpeg"))
+        assertEquals("audio/ogg", CastLanMediaServer.normalizeAudioMimeType("application/ogg", "audio/mpeg"))
+        assertEquals("audio/flac", CastLanMediaServer.normalizeAudioMimeType("audio/x-flac", "audio/mpeg"))
+        assertEquals("audio/aac", CastLanMediaServer.normalizeAudioMimeType("application/octet-stream", "audio/aac"))
+        assertEquals("audio/mpeg", CastLanMediaServer.normalizeAudioMimeType("   ", "audio/mpeg"))
+
+        val liveAudioFeatures = CastLanMediaServer.buildDlnaContentFeaturesHeader("audio/mpeg", isLive = true)
+        assertFalse(liveAudioFeatures.contains("DLNA.ORG_PN=MP3"))
+        assertTrue(liveAudioFeatures.contains("DLNA.ORG_OP=00"))
+
+        val vodAudioFeatures = CastLanMediaServer.buildDlnaContentFeaturesHeader("audio/mpeg", isLive = false)
+        assertTrue(vodAudioFeatures.contains("DLNA.ORG_PN=MP3"))
+        assertTrue(vodAudioFeatures.contains("DLNA.ORG_OP=01"))
+    }
+
+    @Test
+    fun dlnaAttemptMatrix_buildsSafeFallbacksForDirectAndHlsRadio() {
+        val samsungTv = CastDevice(
+            id = "dlna_samsung_radio",
+            name = "[TV] Samsung QLED",
+            protocol = CastProtocol.DLNA,
+            host = "192.168.1.50",
+            port = 9197,
+            controlUrl = "http://192.168.1.50:9197/upnp/control/AVTransport1",
+            dlnaProfile = DlnaDeviceProfile.SAMSUNG_TIZEN
+        )
+
+        val directAacRadio = CastMediaEndpoint(
+            token = "rad1",
+            lanIp = "192.168.1.10",
+            port = 40000,
+            streamUrl = "http://192.168.1.10:40000/cast/stream/rad1.aac",
+            tsBridgeStreamUrl = null,
+            directStreamUrl = "https://icecast.example.invalid/live.aac",
+            webReceiverUrl = "http://192.168.1.10:40000/",
+            mimeType = "audio/aac",
+            title = "SWR3 Live",
+            subtitle = "Radio",
+            isLive = true,
+            posterUrl = "https://cdn.example.invalid/swr3.png",
+            isAudioOnly = true,
+            localArtUrl = "http://192.168.1.10:40000/cast/art/rad1.jpg"
+        )
+        val directAttempts = DlnaCompatibilityEngine.buildCompatibilityAttempts(
+            device = samsungTv,
+            endpoint = directAacRadio,
+            preferTsBridge = true
+        )
+        assertTrue(directAttempts[0].didlLiteXml.orEmpty().contains("object.item.audioItem.audioBroadcast"))
+        assertTrue(
+            directAttempts[0].didlLiteXml.orEmpty()
+                .contains("""dlna:profileID="JPEG_MED">http://192.168.1.10:40000/cast/art/rad1.jpg</upnp:albumArtURI>""")
+        )
+        assertTrue(directAttempts[1].didlLiteXml.orEmpty().contains("object.item.audioItem.musicTrack"))
+        assertTrue(directAttempts[1].didlLiteXml.orEmpty().contains("http://192.168.1.10:40000/cast/art/rad1.jpg"))
+        assertTrue(directAttempts[1].didlLiteXml.orEmpty().contains("http-get:*:audio/aac:*"))
+        assertTrue(
+            directAttempts.any {
+                it.mimeType == "audio/mpeg" &&
+                    it.didlLiteXml.orEmpty().contains("musicTrack") &&
+                    it.didlLiteXml.orEmpty().contains("rad1.jpg")
+            }
+        )
+        assertTrue(
+            directAttempts.any {
+                it.label.contains("ohne Cover") &&
+                    !it.didlLiteXml.orEmpty().contains("albumArtURI")
+            }
+        )
+        assertTrue(directAttempts.any { it.didlLiteXml == "" })
+        assertTrue(directAttempts.any { it.mediaUrl == "https://icecast.example.invalid/live.aac" })
+
+        val hlsRadio = directAacRadio.copy(
+            streamUrl = "http://192.168.1.10:40000/cast/stream/rad2.m3u8",
+            tsBridgeStreamUrl = "http://192.168.1.10:40000/cast/ts/rad2.ts",
+            mimeType = "application/vnd.apple.mpegurl"
+        )
+        val hlsAttempts = DlnaCompatibilityEngine.buildCompatibilityAttempts(
+            device = samsungTv,
+            endpoint = hlsRadio,
+            preferTsBridge = true
+        )
+        assertEquals("application/vnd.apple.mpegurl", hlsAttempts[0].mimeType)
+        assertTrue(hlsAttempts[0].didlLiteXml.orEmpty().contains("object.item.audioItem.audioBroadcast"))
+        assertTrue(hlsAttempts[0].didlLiteXml.orEmpty().contains("rad1.jpg"))
+        assertEquals("application/x-mpegURL", hlsAttempts[1].mimeType)
+        assertTrue(hlsAttempts[1].didlLiteXml.orEmpty().contains("rad1.jpg"))
+        assertTrue(hlsAttempts.any { it.usesTsBridge && it.mimeType == "video/mp2t" && it.didlLiteXml.orEmpty().contains("rad1.jpg") })
+        assertFalse(hlsAttempts.any { it.mimeType == "audio/mpeg" })
+        assertTrue(hlsAttempts.any { it.didlLiteXml == "" })
+    }
+
+    @Test
+    fun radioArtworkHeadersAndWebCastStage_arePresent() {
+        val jpegFeatures = CastLanMediaServer.buildDlnaImageContentFeaturesHeader(isPng = false)
+        assertTrue(jpegFeatures.contains("DLNA.ORG_PN=JPEG_MED"))
+        assertTrue(jpegFeatures.contains("DLNA.ORG_OP=01"))
+
+        val pngFeatures = CastLanMediaServer.buildDlnaImageContentFeaturesHeader(isPng = true)
+        assertTrue(pngFeatures.contains("DLNA.ORG_PN=PNG_LRG"))
+
+        val html = CastLanMediaServer.buildWebReceiverHtml()
+        assertTrue(html.contains("id=\"radioStage\""))
+        assertTrue(html.contains("id=\"radioArt\""))
+        assertTrue(html.contains("id=\"radioBadge\""))
+        assertTrue(html.contains("/cast/badge.png"))
+        assertTrue(html.contains("eq-bar"))
+    }
+}

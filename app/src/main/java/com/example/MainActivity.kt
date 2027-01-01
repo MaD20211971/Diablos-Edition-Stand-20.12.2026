@@ -226,6 +226,7 @@ class MainActivity : ComponentActivity() {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
             KoolTVTheme {
+                com.example.ui.scale.ProvideResponsiveUiScale(isTvDevice = isTvDevice) { _ ->
                 when (uiState.isInstallationPinUnlocked) {
                     null -> {
                         Box(
@@ -251,6 +252,7 @@ class MainActivity : ComponentActivity() {
                             isTvDevice = isTvDevice
                         )
                     }
+                }
                 }
             }
         }
@@ -480,9 +482,22 @@ fun KoolTvRootScreen(
                     activeStream = fullscreenStream,
                     onRefreshScan = { UniversalCastManager.startScan(context) },
                     onSelectDevice = { device ->
-                        UniversalCastManager.castToDevice(context, device, fullscreenStream)
+                        UniversalCastManager.castToDevice(
+                            context = context,
+                            device = device,
+                            stream = fullscreenStream,
+                            posterUrl = fullscreenStream.logoUrl,
+                            isAudioOnly = fullscreenStream.isRadio
+                        )
                     },
-                    onStartWebCast = { UniversalCastManager.startWebCast(context, fullscreenStream) },
+                    onStartWebCast = {
+                        UniversalCastManager.startWebCast(
+                            context = context,
+                            stream = fullscreenStream,
+                            posterUrl = fullscreenStream.logoUrl,
+                            isAudioOnly = fullscreenStream.isRadio
+                        )
+                    },
                     onLaunchMiracast = { UniversalCastManager.launchMiracast(context) },
                     onConnectManual = { protocol, host, port ->
                         UniversalCastManager.connectManualDevice(context, protocol, host, port, fullscreenStream)
@@ -609,12 +624,14 @@ fun KoolTvRootScreen(
                         .weight(1f)
                         .fillMaxHeight()
                 ) {
+                    val activeUiSpec = com.example.ui.scale.LocalResponsiveUiSpec.current
+                    val contentMaxWidthDp = activeUiSpec.maxContentWidthDp
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .then(
-                                if (isTvDevice) Modifier
-                                else Modifier.widthIn(max = 840.dp)
+                                if (contentMaxWidthDp == null) Modifier
+                                else Modifier.widthIn(max = contentMaxWidthDp.dp)
                             )
                     ) {
                         val networkErrorState = uiState.networkUiState as? NetworkUiState.NetworkError
@@ -922,9 +939,22 @@ fun KoolTvRootScreen(
                 activeStream = activeStream,
                 onRefreshScan = { UniversalCastManager.startScan(context) },
                 onSelectDevice = { device ->
-                    UniversalCastManager.castToDevice(context, device, activeStream)
+                    UniversalCastManager.castToDevice(
+                        context = context,
+                        device = device,
+                        stream = activeStream,
+                        posterUrl = activeStream.logoUrl,
+                        isAudioOnly = activeStream.isRadio
+                    )
                 },
-                onStartWebCast = { UniversalCastManager.startWebCast(context, activeStream) },
+                onStartWebCast = {
+                    UniversalCastManager.startWebCast(
+                        context = context,
+                        stream = activeStream,
+                        posterUrl = activeStream.logoUrl,
+                        isAudioOnly = activeStream.isRadio
+                    )
+                },
                 onLaunchMiracast = { UniversalCastManager.launchMiracast(context) },
                 onConnectManual = { protocol, host, port ->
                     UniversalCastManager.connectManualDevice(context, protocol, host, port, activeStream)
@@ -1823,6 +1853,24 @@ private fun KoolTvTopAppBar(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        Surface(
+                            color = CinemaCrimsonContainer,
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier
+                                .border(1.dp, CinemaCrimson.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                                .testTag("topbar_version_badge")
+                        ) {
+                            Text(
+                                text = "V.7.0",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = com.example.ui.theme.JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = ChampagneGold,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .size(8.dp)
@@ -2275,6 +2323,13 @@ private fun KoolTvNavigationRail(
     onOpenTvLight: () -> Unit = {},
     onOpenIptv: () -> Unit = {}
 ) {
+    val uiSpec = com.example.ui.scale.LocalResponsiveUiSpec.current
+    val railWidth = uiSpec.railWidthDp.dp
+    val railIconSize = uiSpec.railIconSizeDp.dp
+    val railLabelSize = uiSpec.railLabelSp.sp
+    val railTileMinHeight = uiSpec.railTileMinHeightDp.dp
+    val railVerticalPad = uiSpec.railItemVerticalPaddingDp.dp
+
     Row(modifier = Modifier.fillMaxHeight()) {
         NavigationRail(
             containerColor = CharcoalSurface,
@@ -2282,34 +2337,36 @@ private fun KoolTvNavigationRail(
             windowInsets = WindowInsets.safeDrawing.only(
                 WindowInsetsSides.Start + WindowInsetsSides.Bottom
             ),
-            modifier = Modifier.testTag("navigation_rail")
+            modifier = Modifier
+                .widthIn(min = railWidth)
+                .testTag("navigation_rail")
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxHeight()
+                    .widthIn(min = railWidth)
                     .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = if (compactVerticalLayout) {
                     Arrangement.spacedBy(2.dp)
                 } else {
-                    Arrangement.Top
+                    Arrangement.spacedBy(4.dp)
                 }
             ) {
                 Spacer(modifier = Modifier.height(if (compactVerticalLayout) 4.dp else 10.dp))
                 RAIL_NAVIGATION_TABS.forEach { tab ->
                     val selected = tab == selectedTab
                     if (compactVerticalLayout) {
-                        // Compact Android TV rail tile (~48dp tall) so all 7 main tabs fit on 1080p TVs without scrolling
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                             modifier = Modifier
-                                .widthIn(min = 72.dp)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .dpadFocusHighlight(RoundedCornerShape(12.dp), ChampagneGold)
+                                .widthIn(min = railWidth)
+                                .heightIn(min = railTileMinHeight)
+                                .clip(RoundedCornerShape(14.dp))
+                                .dpadFocusHighlight(RoundedCornerShape(14.dp), ChampagneGold)
                                 .clickable { onSelectTab(tab) }
-                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                                .padding(horizontal = 8.dp, vertical = railVerticalPad)
                                 .testTag("rail_tab_${tab.name.lowercase()}")
                         ) {
                             Box(
@@ -2326,23 +2383,23 @@ private fun KoolTvNavigationRail(
                                             Modifier
                                         }
                                     )
-                                    .padding(horizontal = 10.dp, vertical = 3.dp)
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
                             ) {
                                 NavigationTabIcon(
                                     tab = tab,
                                     selected = selected,
                                     favoritesCount = favoritesCount,
                                     tint = if (selected) ChampagneGold else TextWarmGray,
-                                    iconModifier = Modifier.size(20.dp)
+                                    iconModifier = Modifier.size(railIconSize)
                                 )
                             }
-                            Spacer(modifier = Modifier.height(2.dp))
+                            Spacer(modifier = Modifier.height(3.dp))
                             Text(
                                 text = stringResource(tab.labelResId),
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontFamily = com.example.ui.theme.OutfitFontFamily,
-                                    fontSize = 10.sp,
-                                    lineHeight = 12.sp
+                                    fontSize = railLabelSize,
+                                    lineHeight = (railLabelSize.value + 2.5f).sp
                                 ),
                                 color = if (selected) ChampagneGold else TextWarmGray,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -2360,7 +2417,8 @@ private fun KoolTvNavigationRail(
                                     tab = tab,
                                     selected = selected,
                                     favoritesCount = favoritesCount,
-                                    tint = if (selected) ChampagneGold else TextWarmGray
+                                    tint = if (selected) ChampagneGold else TextWarmGray,
+                                    iconModifier = Modifier.size(railIconSize)
                                 )
                             },
                             label = {
@@ -2368,7 +2426,7 @@ private fun KoolTvNavigationRail(
                                     text = stringResource(tab.labelResId),
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontFamily = com.example.ui.theme.OutfitFontFamily,
-                                        fontSize = 11.sp
+                                        fontSize = railLabelSize
                                     ),
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1,
@@ -2383,6 +2441,7 @@ private fun KoolTvNavigationRail(
                                 unselectedTextColor = TextWarmGray
                             ),
                             modifier = Modifier
+                                .widthIn(min = railWidth)
                                 .dpadFocusHighlight(RoundedCornerShape(14.dp), ChampagneGold)
                                 .testTag("rail_tab_${tab.name.lowercase()}")
                         )
@@ -2397,7 +2456,8 @@ private fun KoolTvNavigationRail(
                         icon = {
                             Icon(
                                 imageVector = Icons.Default.LiveTv,
-                                contentDescription = stringResource(R.string.iptv_open_desc)
+                                contentDescription = stringResource(R.string.iptv_open_desc),
+                                modifier = Modifier.size(railIconSize)
                             )
                         },
                         label = {
@@ -2405,7 +2465,7 @@ private fun KoolTvNavigationRail(
                                 text = stringResource(R.string.nav_iptv),
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontFamily = com.example.ui.theme.OutfitFontFamily,
-                                    fontSize = 11.sp
+                                    fontSize = railLabelSize
                                 ),
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
@@ -2420,6 +2480,7 @@ private fun KoolTvNavigationRail(
                             unselectedTextColor = TextIvory
                         ),
                         modifier = Modifier
+                            .widthIn(min = railWidth)
                             .dpadFocusHighlight(RoundedCornerShape(14.dp), CinemaCrimsonBright)
                             .testTag("rail_tab_iptv")
                     )
@@ -2431,7 +2492,8 @@ private fun KoolTvNavigationRail(
                         icon = {
                             Icon(
                                 imageVector = Icons.Default.LightMode,
-                                contentDescription = stringResource(R.string.tv_light_open_desc)
+                                contentDescription = stringResource(R.string.tv_light_open_desc),
+                                modifier = Modifier.size(railIconSize)
                             )
                         },
                         label = {
@@ -2439,7 +2501,7 @@ private fun KoolTvNavigationRail(
                                 text = stringResource(R.string.nav_tv_light),
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontFamily = com.example.ui.theme.OutfitFontFamily,
-                                    fontSize = 11.sp
+                                    fontSize = railLabelSize
                                 ),
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -2454,6 +2516,7 @@ private fun KoolTvNavigationRail(
                             unselectedTextColor = ChampagneGold
                         ),
                         modifier = Modifier
+                            .widthIn(min = railWidth)
                             .dpadFocusHighlight(RoundedCornerShape(14.dp), ChampagneGold)
                             .testTag("rail_tab_tv_light")
                     )

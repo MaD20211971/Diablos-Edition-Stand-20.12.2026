@@ -75,30 +75,36 @@ class IptvActivity : ComponentActivity() {
                 insetsController.show(WindowInsetsCompat.Type.systemBars())
             }
 
-            MaDInternetTVTheme {
-                val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
-                val rootModifier = if (isLandscape) {
-                    Modifier
-                        .fillMaxSize()
-                        .background(ObsidianBlack)
-                } else {
-                    Modifier
-                        .fillMaxSize()
-                        .background(ObsidianBlack)
-                        .windowInsetsPadding(safeInsets)
-                        .consumeWindowInsets(safeInsets)
-                }
-                Surface(
-                    modifier = rootModifier,
-                    color = DarkNavyBackground
-                ) {
-                    AppNavigation(
-                        viewModel = iptvViewModel,
-                        onReturnToKoolTv = {
-                            shutdownIptvPlayback()
-                            finish()
-                        }
-                    )
+            val isTvDevice = (getSystemService(UI_MODE_SERVICE) as? android.app.UiModeManager)
+                ?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+                packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+
+            com.example.ui.scale.ProvideResponsiveUiScale(isTvDevice = isTvDevice) {
+                MaDInternetTVTheme {
+                    val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                    val rootModifier = if (isLandscape) {
+                        Modifier
+                            .fillMaxSize()
+                            .background(ObsidianBlack)
+                    } else {
+                        Modifier
+                            .fillMaxSize()
+                            .background(ObsidianBlack)
+                            .windowInsetsPadding(safeInsets)
+                            .consumeWindowInsets(safeInsets)
+                    }
+                    Surface(
+                        modifier = rootModifier,
+                        color = DarkNavyBackground
+                    ) {
+                        AppNavigation(
+                            viewModel = iptvViewModel,
+                            onReturnToKoolTv = {
+                                shutdownIptvPlayback()
+                                finish()
+                            }
+                        )
+                    }
                 }
             }
         }

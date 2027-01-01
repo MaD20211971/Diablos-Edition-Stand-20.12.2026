@@ -996,8 +996,9 @@ class GoogleCastSdkBridge(private val context: Context) {
             if (endpoint.subtitle.isNotBlank()) {
                 putString(MediaMetadata.KEY_SUBTITLE, endpoint.subtitle)
             }
-            if (endpoint.posterUrl.startsWith("http", ignoreCase = true)) {
-                addImage(WebImage(Uri.parse(endpoint.posterUrl)))
+            val castArtUrl = endpoint.localArtUrl?.takeIf { it.isNotBlank() } ?: endpoint.posterUrl
+            if (castArtUrl.startsWith("http", ignoreCase = true)) {
+                addImage(WebImage(Uri.parse(castArtUrl)))
             }
         }
         val streamType = if (endpoint.isLive) MediaInfo.STREAM_TYPE_LIVE else MediaInfo.STREAM_TYPE_BUFFERED

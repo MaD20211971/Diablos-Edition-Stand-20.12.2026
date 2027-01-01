@@ -179,16 +179,18 @@ class TvLightActivity : ComponentActivity() {
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-            TvLightTheme(
-                highContrast = uiState.settings.highContrastMode,
-                largeText = uiState.settings.largeTextMode
-            ) {
-                AndroidTvLightApp(
-                    uiState = uiState,
-                    isTelevisionDevice = isTvDevice,
-                    viewModel = viewModel,
-                    onReturnToMain = { returnToKoolTvMain() }
-                )
+            com.example.ui.scale.ProvideResponsiveUiScale(isTvDevice = isTvDevice) {
+                TvLightTheme(
+                    highContrast = uiState.settings.highContrastMode,
+                    largeText = uiState.settings.largeTextMode
+                ) {
+                    AndroidTvLightApp(
+                        uiState = uiState,
+                        isTelevisionDevice = isTvDevice,
+                        viewModel = viewModel,
+                        onReturnToMain = { returnToKoolTvMain() }
+                    )
+                }
             }
         }
     }
@@ -1267,10 +1269,12 @@ private fun TvSideNavigationRail(
     tv2ChannelCount: Int,
     onSelectSection: (TvSection) -> Unit
 ) {
+    val uiSpec = com.example.ui.scale.LocalResponsiveUiSpec.current
     NavigationRail(
         containerColor = Color(0xFF0E0E0E),
         contentColor = Color.White,
         modifier = Modifier
+            .width((uiSpec.railWidthDp + 8f).dp)
             .fillMaxHeight()
             .padding(end = 4.dp)
             .testTag("tv_side_navigation_rail")
@@ -1295,7 +1299,8 @@ private fun TvSideNavigationRail(
                 icon = {
                     Icon(
                         imageVector = iconForSection(section),
-                        contentDescription = labelText
+                        contentDescription = labelText,
+                        modifier = Modifier.size(uiSpec.railIconSizeDp.dp)
                     )
                 },
                 label = {
@@ -1304,6 +1309,8 @@ private fun TvSideNavigationRail(
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         softWrap = false,
+                        fontSize = uiSpec.railLabelSp.sp,
+                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
                         style = MaterialTheme.typography.labelMedium
                     )
                 },
@@ -1315,7 +1322,7 @@ private fun TvSideNavigationRail(
                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                 ),
                 modifier = Modifier
-                    .padding(vertical = 4.dp)
+                    .padding(vertical = uiSpec.railItemVerticalPaddingDp.dp)
                     .minimumInteractiveComponentSize()
                     .testTag("nav_rail_${section.id}")
             )

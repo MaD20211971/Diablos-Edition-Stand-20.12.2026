@@ -211,7 +211,8 @@ data class CastMediaEndpoint(
     val tsBridgeStreamUrl: String? = null,
     val directStreamUrl: String? = null,
     val isAudioOnly: Boolean = false,
-    val startPositionMs: Long = 0L
+    val startPositionMs: Long = 0L,
+    val localArtUrl: String? = null
 )
 
 @Immutable

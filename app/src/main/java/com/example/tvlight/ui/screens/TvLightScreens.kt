@@ -1507,6 +1507,10 @@ fun RemoteAndSettingsSectionContent(
         }
 
         item {
+            com.example.ui.scale.UiScaleSettingsCard(isEnglish = false)
+        }
+
+        item {
             SettingToggleRowCard(
                 title = "Virtuelles TV-Steuerkreuz auf dem Bildschirm anzeigen",
                 subtitle = "Blendet bei Bedarf ein interaktives D-Pad für Touch-Bedienung ein (standardmäßig ausgeblendet für freie Sicht).",

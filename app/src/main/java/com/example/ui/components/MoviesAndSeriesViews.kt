@@ -1135,9 +1135,11 @@ fun MovieDetailBottomSheet(
             )
     }
 
+    val uiSpec = com.example.ui.scale.LocalResponsiveUiSpec.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        sheetMaxWidth = uiSpec.detailSheetMaxWidthDp.dp,
         containerColor = CharcoalSurface,
         contentColor = TextIvory,
         modifier = Modifier.testTag("movie_detail_sheet")
@@ -1145,23 +1147,26 @@ fun MovieDetailBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = SheetMaxContentWidth)
+                .widthIn(max = uiSpec.detailSheetMaxWidthDp.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .padding(
+                    horizontal = if (uiSpec.isLargeScreen) 28.dp else 20.dp,
+                    vertical = if (uiSpec.isLargeScreen) 14.dp else 8.dp
+                )
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(if (uiSpec.isLargeScreen) 20.dp else 12.dp)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .width(66.dp)
-                        .height(96.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .width(if (uiSpec.useTwoColumnDetail) 136.dp else 66.dp)
+                        .height(if (uiSpec.useTwoColumnDetail) 198.dp else 96.dp)
+                        .clip(RoundedCornerShape(14.dp))
                         .background(CharcoalCard)
-                        .border(1.dp, CharcoalBorder, RoundedCornerShape(12.dp))
+                        .border(1.dp, CharcoalBorder, RoundedCornerShape(14.dp))
                 ) {
                     val artworkUrl = movie.posterUrl.ifBlank { movie.backdropUrl }
                     if (artworkUrl.isNotBlank()) {
@@ -1176,7 +1181,7 @@ fun MovieDetailBottomSheet(
                             imageVector = Icons.Default.Movie,
                             contentDescription = null,
                             tint = CinemaCrimsonBright,
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.size(if (uiSpec.useTwoColumnDetail) 42.dp else 28.dp)
                         )
                     }
                 }
@@ -1184,11 +1189,29 @@ fun MovieDetailBottomSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = movie.title,
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontSize = uiSpec.detailTitleSp.sp,
+                            lineHeight = (uiSpec.detailTitleSp * 1.18f).sp
+                        ),
+                        fontWeight = FontWeight.Bold,
                         color = TextIvory,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+
+                    if (uiSpec.useTwoColumnDetail && movie.description.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = movie.description,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = uiSpec.detailBodySp.sp,
+                                lineHeight = uiSpec.detailBodyLineHeightSp.sp
+                            ),
+                            color = TextIvory.copy(alpha = 0.92f),
+                            maxLines = uiSpec.detailDescriptionMaxLines,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
 
                     val metaParts = buildList {
                         if (movie.releaseYear > 0) add(movie.releaseYear.toString())
@@ -1351,32 +1374,40 @@ fun MovieDetailBottomSheet(
                 }
             }
 
-            if (movie.description.isNotBlank() || movie.director.isNotBlank() || movie.cast.isNotBlank()) {
+            if ((!uiSpec.useTwoColumnDetail && movie.description.isNotBlank()) || movie.director.isNotBlank() || movie.cast.isNotBlank()) {
                 Spacer(modifier = Modifier.height(16.dp))
                 HorizontalDivider(color = CharcoalBorder.copy(alpha = 0.6f))
                 Spacer(modifier = Modifier.height(12.dp))
 
-                if (movie.description.isNotBlank()) {
+                if (!uiSpec.useTwoColumnDetail && movie.description.isNotBlank()) {
                     Text(
                         text = movie.description,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextWarmGray
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = uiSpec.detailBodySp.sp,
+                            lineHeight = uiSpec.detailBodyLineHeightSp.sp
+                        ),
+                        color = TextIvory.copy(alpha = 0.92f)
                     )
                 }
                 if (movie.director.isNotBlank()) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = "Regie: ${movie.director}",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = (uiSpec.detailBodySp * 0.88f).sp
+                        ),
                         color = TextIvory
                     )
                 }
                 if (movie.cast.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "Besetzung: ${movie.cast}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextMutedGray
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = (uiSpec.detailBodySp * 0.86f).sp,
+                            lineHeight = (uiSpec.detailBodySp * 1.22f).sp
+                        ),
+                        color = TextWarmGray
                     )
                 }
             }
@@ -1527,9 +1558,11 @@ fun SeriesDetailBottomSheet(
         series.episodes.filter { it.seasonNumber == selectedSeason }.distinctBy { it.id }
     }
 
+    val uiSpec = com.example.ui.scale.LocalResponsiveUiSpec.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        sheetMaxWidth = uiSpec.detailSheetMaxWidthDp.dp,
         containerColor = CharcoalSurface,
         contentColor = TextIvory,
         modifier = Modifier.testTag("series_detail_sheet")
@@ -1537,23 +1570,45 @@ fun SeriesDetailBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = SheetMaxContentWidth)
-                .padding(horizontal = 20.dp)
+                .widthIn(max = uiSpec.detailSheetMaxWidthDp.dp)
+                .padding(horizontal = if (uiSpec.isLargeScreen) 28.dp else 20.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(if (uiSpec.useTwoColumnDetail) 18.dp else 10.dp)
             ) {
+                if (uiSpec.useTwoColumnDetail && (series.posterUrl.isNotBlank() || series.backdropUrl.isNotBlank())) {
+                    Box(
+                        modifier = Modifier
+                            .width(120.dp)
+                            .height(172.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(CharcoalCard)
+                            .border(1.dp, CharcoalBorder, RoundedCornerShape(14.dp))
+                    ) {
+                        AsyncImage(
+                            model = series.posterUrl.ifBlank { series.backdropUrl },
+                            contentDescription = series.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = series.title,
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontSize = uiSpec.detailTitleSp.sp,
+                            lineHeight = (uiSpec.detailTitleSp * 1.18f).sp
+                        ),
+                        fontWeight = FontWeight.Bold,
                         color = TextIvory,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (series.genres.isNotEmpty() || series.rating.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = buildString {
                                 if (series.rating.isNotBlank()) append("★ ${series.rating}")
@@ -1562,8 +1617,21 @@ fun SeriesDetailBottomSheet(
                                     append(series.genres.take(3).joinToString(", "))
                                 }
                             },
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelLarge,
                             color = ChampagneGold
+                        )
+                    }
+                    if (uiSpec.useTwoColumnDetail && series.description.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = series.description,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = uiSpec.detailBodySp.sp,
+                                lineHeight = uiSpec.detailBodyLineHeightSp.sp
+                            ),
+                            color = TextIvory.copy(alpha = 0.92f),
+                            maxLines = uiSpec.detailDescriptionMaxLines,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1598,13 +1666,16 @@ fun SeriesDetailBottomSheet(
                 }
             }
 
-            if (series.description.isNotBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
+            if (!uiSpec.useTwoColumnDetail && series.description.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = series.description,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextWarmGray,
-                    maxLines = 3,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = uiSpec.detailBodySp.sp,
+                        lineHeight = uiSpec.detailBodyLineHeightSp.sp
+                    ),
+                    color = TextIvory.copy(alpha = 0.92f),
+                    maxLines = uiSpec.detailDescriptionMaxLines,
                     overflow = TextOverflow.Ellipsis
                 )
             }

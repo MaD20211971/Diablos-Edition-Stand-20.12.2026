@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.tvlight.domain.model.ChannelEpgSchedule
@@ -823,11 +824,14 @@ private fun EpgChannelProgramCard(
                 overflow = TextOverflow.Ellipsis
             )
 
+            val epgUiSpec = com.example.ui.scale.LocalResponsiveUiSpec.current
             Text(
                 text = "${program.subtitle} — ${program.description}",
                 style = MaterialTheme.typography.bodyMedium,
+                fontSize = if (epgUiSpec.isLargeScreen) epgUiSpec.detailBodySp.sp else MaterialTheme.typography.bodyMedium.fontSize,
+                lineHeight = if (epgUiSpec.isLargeScreen) epgUiSpec.detailBodyLineHeightSp.sp else MaterialTheme.typography.bodyMedium.lineHeight,
                 color = Color(0xFFE8E8E8),
-                maxLines = 2,
+                maxLines = epgUiSpec.epgDescriptionMaxLines,
                 overflow = TextOverflow.Ellipsis
             )
 
@@ -1107,9 +1111,11 @@ private fun EpgProgramDetailDialog(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
+                val dlgUiSpec = com.example.ui.scale.LocalResponsiveUiSpec.current
                 Text(
                     text = program.title,
                     style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                    fontSize = dlgUiSpec.detailTitleSp.sp,
                     color = Color.White
                 )
                 Spacer(modifier = Modifier.height(4.dp))
@@ -1122,6 +1128,8 @@ private fun EpgProgramDetailDialog(
                 Text(
                     text = program.description,
                     style = MaterialTheme.typography.bodyLarge,
+                    fontSize = dlgUiSpec.detailBodySp.sp,
+                    lineHeight = dlgUiSpec.detailBodyLineHeightSp.sp,
                     color = Color(0xFFE8E8E8)
                 )
 

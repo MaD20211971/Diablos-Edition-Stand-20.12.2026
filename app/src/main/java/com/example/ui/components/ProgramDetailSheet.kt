@@ -74,9 +74,11 @@ fun ProgramDetailBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    val uiSpec = com.example.ui.scale.LocalResponsiveUiSpec.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        sheetMaxWidth = uiSpec.detailSheetMaxWidthDp.dp,
         containerColor = CharcoalSurface,
         contentColor = TextIvory,
         modifier = Modifier.testTag("program_detail_sheet")
@@ -84,8 +86,8 @@ fun ProgramDetailBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = SheetMaxContentWidth)
-                .padding(horizontal = 20.dp)
+                .widthIn(max = uiSpec.detailSheetMaxWidthDp.dp)
+                .padding(horizontal = if (uiSpec.isLargeScreen) 28.dp else 20.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -184,11 +186,28 @@ fun ProgramDetailBottomSheet(
                             }
                         }
 
+                        val nowSec = currentEpochSec
+                        if (selectedProgram.isRunningAt(nowSec)) {
+                            val remaining = selectedProgram.remainingMinutesAt(nowSec)
+                            if (remaining > 0) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = stringResource(R.string.remaining_minutes_format, remaining),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ChampagneGold
+                                )
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(8.dp))
 
                         Text(
                             text = selectedProgram.title,
-                            style = MaterialTheme.typography.headlineMedium,
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontSize = uiSpec.detailTitleSp.sp,
+                                lineHeight = (uiSpec.detailTitleSp * 1.18f).sp
+                            ),
                             color = TextIvory
                         )
 
@@ -196,8 +215,11 @@ fun ProgramDetailBottomSheet(
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = selectedProgram.description,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = TextWarmGray
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontSize = uiSpec.detailBodySp.sp,
+                                    lineHeight = uiSpec.detailBodyLineHeightSp.sp
+                                ),
+                                color = TextIvory.copy(alpha = 0.92f)
                             )
                         }
                     } else {

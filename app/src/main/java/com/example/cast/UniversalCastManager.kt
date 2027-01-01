@@ -258,15 +258,18 @@ object UniversalCastManager {
             launchMiracast(ctx)
             return
         }
+        val effectiveAudioOnly = isAudioOnly || stream.isRadio
+        val effectivePosterUrl = posterUrl.ifBlank { stream.logoUrl }
+
         if (device.protocol == CastProtocol.WEB_CAST) {
-            startWebCast(ctx, stream, posterUrl, isAudioOnly)
+            startWebCast(ctx, stream, effectivePosterUrl, effectiveAudioOnly)
             return
         }
 
         lastAttemptedDevice = device
         lastAttemptedStream = stream
-        lastAttemptedPosterUrl = posterUrl
-        lastAttemptedAudioOnly = isAudioOnly
+        lastAttemptedPosterUrl = effectivePosterUrl
+        lastAttemptedAudioOnly = effectiveAudioOnly
 
         activeActionJob?.cancel()
         statusPollJob?.cancel()
@@ -329,8 +332,8 @@ object UniversalCastManager {
                     stream = stream,
                     context = ctx,
                     targetHost = effectiveDevice.host.takeIf { it.isNotBlank() },
-                    posterUrl = posterUrl,
-                    isAudioOnly = isAudioOnly
+                    posterUrl = effectivePosterUrl,
+                    isAudioOnly = effectiveAudioOnly
                 )
             }.getOrElse { err ->
                 _uiState.update {
@@ -434,9 +437,11 @@ object UniversalCastManager {
     ): String? {
         val ctx = context.applicationContext
         ensureInitialized(ctx)
+        val effectiveAudioOnly = isAudioOnly || stream.isRadio
+        val effectivePosterUrl = posterUrl.ifBlank { stream.logoUrl }
         lastAttemptedStream = stream
-        lastAttemptedPosterUrl = posterUrl
-        lastAttemptedAudioOnly = isAudioOnly
+        lastAttemptedPosterUrl = effectivePosterUrl
+        lastAttemptedAudioOnly = effectiveAudioOnly
 
         activeActionJob?.cancel()
         statusPollJob?.cancel()
@@ -450,8 +455,8 @@ object UniversalCastManager {
             CastLanMediaServer.registerCastStream(
                 stream = stream,
                 context = ctx,
-                posterUrl = posterUrl,
-                isAudioOnly = isAudioOnly
+                posterUrl = effectivePosterUrl,
+                isAudioOnly = effectiveAudioOnly
             )
         }.getOrElse { err ->
             _uiState.update {
@@ -568,7 +573,13 @@ object UniversalCastManager {
         val saved = CastSavedDeviceStore.upsertDevice(ctx, manualDevice)
         _uiState.update { it.copy(savedManualDevices = saved) }
         upsertDiscoveredDevice(manualDevice)
-        castToDevice(ctx, manualDevice, stream)
+        castToDevice(
+            context = ctx,
+            device = manualDevice,
+            stream = stream,
+            posterUrl = stream.logoUrl,
+            isAudioOnly = stream.isRadio
+        )
     }
 
     fun updateActiveStreamIfCasting(
@@ -585,7 +596,9 @@ object UniversalCastManager {
         val nextKey = streamKey(stream)
         if (nextKey == lastLoadedStreamKey) return
 
-        castToDevice(context, activeDevice, stream, posterUrl, isAudioOnly)
+        val effectiveAudioOnly = isAudioOnly || stream.isRadio
+        val effectivePosterUrl = posterUrl.ifBlank { stream.logoUrl }
+        castToDevice(context, activeDevice, stream, effectivePosterUrl, effectiveAudioOnly)
     }
 
     fun toggleRemotePlayPause() {

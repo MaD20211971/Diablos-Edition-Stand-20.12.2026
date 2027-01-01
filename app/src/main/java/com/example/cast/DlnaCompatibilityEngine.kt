@@ -73,7 +73,13 @@ object DlnaCompatibilityEngine {
             "http-get:*:$safeMime:$features"
         }
         val albumArtTag = if (posterUrl.startsWith("http", ignoreCase = true)) {
-            "<upnp:albumArtURI>${CastLanHttp.xmlEscape(posterUrl)}</upnp:albumArtURI>"
+            val cleanArt = posterUrl.substringBefore('?').substringBefore('#').lowercase(Locale.US)
+            val profileAttr = when {
+                cleanArt.endsWith(".jpg") || cleanArt.endsWith(".jpeg") -> " dlna:profileID=\"JPEG_MED\""
+                cleanArt.endsWith(".png") -> " dlna:profileID=\"PNG_LRG\""
+                else -> ""
+            }
+            "<upnp:albumArtURI$profileAttr>${CastLanHttp.xmlEscape(posterUrl)}</upnp:albumArtURI>"
         } else {
             ""
         }
@@ -97,8 +103,72 @@ object DlnaCompatibilityEngine {
         val profile = device.dlnaProfile
 
         if (endpoint.isAudioOnly) {
+            val artUrl = endpoint.localArtUrl?.takeIf { it.isNotBlank() } ?: endpoint.posterUrl
+            val isHlsRadio = endpoint.mimeType.contains("mpegurl", ignoreCase = true) ||
+                endpoint.streamUrl.substringBefore('?').substringBefore('#').endsWith(".m3u8", ignoreCase = true)
+
+            if (isHlsRadio) {
+                attempts += DlnaPlayAttempt(
+                    label = "Audio HLS Standard (application/vnd.apple.mpegurl)",
+                    mediaUrl = endpoint.streamUrl,
+                    mimeType = "application/vnd.apple.mpegurl",
+                    didlLiteXml = buildDidlLiteMetadata(
+                        url = endpoint.streamUrl,
+                        title = endpoint.title,
+                        mimeType = "application/vnd.apple.mpegurl",
+                        isLive = true,
+                        isAudioOnly = true,
+                        posterUrl = artUrl,
+                        useWildcardProtocolInfo = true
+                    ),
+                    usesTsBridge = false
+                )
+                attempts += DlnaPlayAttempt(
+                    label = "Audio HLS Legacy (application/x-mpegURL)",
+                    mediaUrl = endpoint.streamUrl,
+                    mimeType = "application/x-mpegURL",
+                    didlLiteXml = buildDidlLiteMetadata(
+                        url = endpoint.streamUrl,
+                        title = endpoint.title,
+                        mimeType = "application/x-mpegURL",
+                        isLive = true,
+                        isAudioOnly = true,
+                        posterUrl = artUrl,
+                        useWildcardProtocolInfo = true
+                    ),
+                    usesTsBridge = false
+                )
+                val tsUrl = endpoint.tsBridgeStreamUrl
+                if (tsUrl != null) {
+                    attempts += DlnaPlayAttempt(
+                        label = "Audio MPEG-TS Brücke (video/mp2t)",
+                        mediaUrl = tsUrl,
+                        mimeType = "video/mp2t",
+                        didlLiteXml = buildDidlLiteMetadata(
+                            url = tsUrl,
+                            title = endpoint.title,
+                            mimeType = "video/mp2t",
+                            isLive = true,
+                            isAudioOnly = false,
+                            posterUrl = artUrl
+                        ),
+                        usesTsBridge = true
+                    )
+                }
+                if (profile.allowEmptyMetadataFallback) {
+                    attempts += DlnaPlayAttempt(
+                        label = "Audio Minimal (ohne DIDL)",
+                        mediaUrl = endpoint.streamUrl,
+                        mimeType = endpoint.mimeType,
+                        didlLiteXml = "",
+                        usesTsBridge = false
+                    )
+                }
+                return attempts
+            }
+
             attempts += DlnaPlayAttempt(
-                label = "Audio Standard (${endpoint.mimeType})",
+                label = "Audio Live Standard (${endpoint.mimeType})",
                 mediaUrl = endpoint.streamUrl,
                 mimeType = endpoint.mimeType,
                 didlLiteXml = buildDidlLiteMetadata(
@@ -107,30 +177,85 @@ object DlnaCompatibilityEngine {
                     mimeType = endpoint.mimeType,
                     isLive = endpoint.isLive,
                     isAudioOnly = true,
-                    posterUrl = endpoint.posterUrl
+                    posterUrl = artUrl
                 ),
                 usesTsBridge = false
             )
+            // Keep local LAN JPEG albumArtURI on musicTrack so Smart TVs display the station image
             attempts += DlnaPlayAttempt(
-                label = "Audio Kompatibel (audio/mpeg)",
+                label = "Audio Kompatibel (${endpoint.mimeType})",
                 mediaUrl = endpoint.streamUrl,
-                mimeType = "audio/mpeg",
+                mimeType = endpoint.mimeType,
                 didlLiteXml = buildDidlLiteMetadata(
                     url = endpoint.streamUrl,
                     title = endpoint.title,
-                    mimeType = "audio/mpeg",
-                    isLive = endpoint.isLive,
+                    mimeType = endpoint.mimeType,
+                    isLive = false,
                     isAudioOnly = true,
+                    posterUrl = artUrl,
                     useWildcardProtocolInfo = true
                 ),
                 usesTsBridge = false
             )
+            if (!endpoint.mimeType.equals("audio/mpeg", ignoreCase = true)) {
+                attempts += DlnaPlayAttempt(
+                    label = "Audio Universal (audio/mpeg)",
+                    mediaUrl = endpoint.streamUrl,
+                    mimeType = "audio/mpeg",
+                    didlLiteXml = buildDidlLiteMetadata(
+                        url = endpoint.streamUrl,
+                        title = endpoint.title,
+                        mimeType = "audio/mpeg",
+                        isLive = false,
+                        isAudioOnly = true,
+                        posterUrl = artUrl,
+                        useWildcardProtocolInfo = true
+                    ),
+                    usesTsBridge = false
+                )
+            }
+            // Dedicated safety fallback without albumArtURI only if the TV rejects cover metadata
+            if (artUrl.isNotBlank()) {
+                attempts += DlnaPlayAttempt(
+                    label = "Audio Kompatibel (ohne Cover)",
+                    mediaUrl = endpoint.streamUrl,
+                    mimeType = endpoint.mimeType,
+                    didlLiteXml = buildDidlLiteMetadata(
+                        url = endpoint.streamUrl,
+                        title = endpoint.title,
+                        mimeType = endpoint.mimeType,
+                        isLive = false,
+                        isAudioOnly = true,
+                        posterUrl = "",
+                        useWildcardProtocolInfo = true
+                    ),
+                    usesTsBridge = false
+                )
+            }
             if (profile.allowEmptyMetadataFallback) {
                 attempts += DlnaPlayAttempt(
                     label = "Audio Minimal (ohne DIDL)",
                     mediaUrl = endpoint.streamUrl,
                     mimeType = endpoint.mimeType,
                     didlLiteXml = "",
+                    usesTsBridge = false
+                )
+            }
+            val directUrl = endpoint.directStreamUrl
+            if (!directUrl.isNullOrBlank() && directUrl != endpoint.streamUrl) {
+                attempts += DlnaPlayAttempt(
+                    label = "Audio Direkt-Stream (ohne Proxy)",
+                    mediaUrl = directUrl,
+                    mimeType = endpoint.mimeType,
+                    didlLiteXml = buildDidlLiteMetadata(
+                        url = directUrl,
+                        title = endpoint.title,
+                        mimeType = endpoint.mimeType,
+                        isLive = false,
+                        isAudioOnly = true,
+                        posterUrl = artUrl,
+                        useWildcardProtocolInfo = true
+                    ),
                     usesTsBridge = false
                 )
             }

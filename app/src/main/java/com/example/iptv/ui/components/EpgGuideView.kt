@@ -170,11 +170,26 @@ fun EpgGuideView(
         mutableStateOf(filteredChannels.firstOrNull() ?: channels.firstOrNull())
     }
 
-    val dpPerMinute = if (isPortrait) 3.4f else 3.8f
+    val uiSpec = com.example.ui.scale.LocalResponsiveUiSpec.current
+    val dpPerMinute = when {
+        isPortrait -> 3.6f
+        uiSpec.isLargeScreen -> uiSpec.epgWidthPerMinuteDp.coerceAtLeast(4.2f)
+        else -> 3.8f
+    }
     val slotWidthDp: Dp = (30f * dpPerMinute).dp
     val totalTimelineWidthDp: Dp = (totalSlots * 30f * dpPerMinute).dp
-    val channelColumnWidthDp: Dp = if (isPortrait) 134.dp else 186.dp
-    val rowHeightDp: Dp = if (isPortrait) 68.dp else 72.dp
+    val channelColumnWidthDp: Dp = when {
+        isPortrait -> 136.dp
+        uiSpec.tier == com.example.ui.scale.DisplaySizeTier.TV_4K_XLARGE -> 240.dp
+        uiSpec.isLargeScreen -> 212.dp
+        else -> 186.dp
+    }
+    val rowHeightDp: Dp = when {
+        isPortrait -> 82.dp
+        uiSpec.tier == com.example.ui.scale.DisplaySizeTier.TV_4K_XLARGE -> 108.dp
+        uiSpec.isLargeScreen -> 96.dp
+        else -> 86.dp
+    }
 
     val horizontalScrollState = rememberScrollState()
 
@@ -950,7 +965,10 @@ private fun EpgGridChannelRow(
 
                     val isLiveNow = effectiveNowMs in prog.startTime until prog.endTime
                     val isPast = prog.endTime <= effectiveNowMs
-                    val isCompactCell = cellWidthDp < 72.dp
+                    val isCompactCell = cellWidthDp < 78.dp
+                    val remainingMinutes = if (isLiveNow) {
+                        (((prog.endTime - effectiveNowMs) + 59_999L) / 60_000L).coerceAtLeast(1L)
+                    } else 0L
 
                     val progress = if (isLiveNow) {
                         val total = (prog.endTime - prog.startTime).coerceAtLeast(1L)
@@ -1001,7 +1019,7 @@ private fun EpgGridChannelRow(
                                 .padding(horizontal = if (isCompactCell) 4.dp else 7.dp, vertical = 4.dp),
                             verticalArrangement = Arrangement.SpaceBetween
                         ) {
-                            // Top line: LIVE badge + start/end time
+                            // Top line: LIVE badge + start/end time + remaining minutes
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1012,13 +1030,13 @@ private fun EpgGridChannelRow(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(3.dp))
                                             .background(Color(0xFFEF4444))
-                                            .padding(horizontal = 3.5.dp, vertical = 1.dp)
+                                            .padding(horizontal = 4.dp, vertical = 1.dp)
                                     ) {
                                         Text(
                                             text = "LIVE",
                                             color = Color.White,
-                                            fontSize = 7.5.sp,
-                                            lineHeight = 8.sp,
+                                            fontSize = 8.sp,
+                                            lineHeight = 9.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                             maxLines = 1,
                                             style = TightTextStyle
@@ -1032,35 +1050,66 @@ private fun EpgGridChannelRow(
                                         "${formatEpgTime(prog.startTime, epgTimezone)} - ${formatEpgTime(prog.endTime, epgTimezone)}"
                                     },
                                     color = if (isLiveNow) ElectricBlue else TextMuted,
-                                    fontSize = 9.sp,
-                                    lineHeight = 10.sp,
+                                    fontSize = if (isCompactCell) 9.sp else 10.sp,
+                                    lineHeight = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Clip,
-                                    style = TightTextStyle
+                                    style = TightTextStyle,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
+                                if (isLiveNow && !isCompactCell) {
+                                    Text(
+                                        text = "· Noch $remainingMinutes Min.",
+                                        color = GoldLight,
+                                        fontSize = 9.5.sp,
+                                        lineHeight = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = TightTextStyle,
+                                        modifier = Modifier.testTag("iptv_epg_remaining_${prog.id}")
+                                    )
+                                }
                             }
 
-                            // Middle line: Program Title (guaranteed visible, never clipped vertically)
-                            Text(
-                                text = prog.title,
-                                color = if (isPast) TextSecondary else TextPrimary,
-                                fontSize = 11.sp,
-                                lineHeight = 12.5.sp,
-                                fontWeight = if (isLiveNow) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = TightTextStyle,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            // Middle: Program Title + Description preview when space permits
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = prog.title,
+                                    color = if (isPast) TextSecondary else TextPrimary,
+                                    fontSize = if (isCompactCell) 10.5.sp else 12.sp,
+                                    lineHeight = 13.5.sp,
+                                    fontWeight = if (isLiveNow) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    maxLines = if (prog.description.isNotBlank() && !isCompactCell) 1 else 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = TightTextStyle,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                if (prog.description.isNotBlank() && cellWidthDp >= 120.dp) {
+                                    Text(
+                                        text = prog.description,
+                                        color = TextSecondary,
+                                        fontSize = 10.sp,
+                                        lineHeight = 12.sp,
+                                        maxLines = if (rowHeightDp >= 96.dp) 2 else 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = TightTextStyle,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
 
-                            // Bottom line: Progress bar if live, or subtle category/spacer
+                            // Bottom line: Progress bar if live
                             if (isLiveNow) {
                                 LinearProgressIndicator(
                                     progress = { progress },
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(3.dp)
+                                        .height(4.dp)
                                         .clip(RoundedCornerShape(2.dp)),
                                     color = ElectricBlue,
                                     trackColor = NavyDark
@@ -1363,34 +1412,61 @@ private fun SingleChannelScheduleCard(
                                         style = TightTextStyle
                                     )
                                     if (isNow) {
-                                        Surface(
-                                            color = Color(0xFFEF4444),
-                                            shape = RoundedCornerShape(4.dp)
+                                        val remainingMins = (((prog.endTime - effectiveNowMs) + 59_999L) / 60_000L).coerceAtLeast(1L)
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
-                                                text = "LIVE",
-                                                color = Color.White,
-                                                fontSize = 9.5.sp,
+                                                text = if (isEnglish) "$remainingMins min left" else "Noch $remainingMins Min.",
+                                                color = GoldLight,
+                                                fontSize = 11.sp,
                                                 fontWeight = FontWeight.ExtraBold,
-                                                style = TightTextStyle,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                style = TightTextStyle
                                             )
+                                            Surface(
+                                                color = Color(0xFFEF4444),
+                                                shape = RoundedCornerShape(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "LIVE",
+                                                    color = Color.White,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    style = TightTextStyle,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
                                 Text(
                                     text = prog.title,
                                     color = TextPrimary,
-                                    fontSize = 13.5.sp,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                     style = TightTextStyle
                                 )
+                                if (isNow) {
+                                    val total = (prog.endTime - prog.startTime).coerceAtLeast(1L)
+                                    val elapsed = (effectiveNowMs - prog.startTime).coerceAtLeast(0L)
+                                    val singleProgress = (elapsed.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                    LinearProgressIndicator(
+                                        progress = { singleProgress },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(2.dp)),
+                                        color = ElectricBlue,
+                                        trackColor = NavyDark
+                                    )
+                                }
                                 if (prog.description.isNotBlank()) {
                                     Text(
                                         text = prog.description,
                                         color = TextSecondary,
-                                        fontSize = 11.5.sp,
-                                        lineHeight = 15.sp,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
                                         maxLines = 3,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -1414,20 +1490,34 @@ private fun EpgProgramDetailDialog(
     onDismiss: () -> Unit,
     onWatchChannel: () -> Unit
 ) {
+    val uiSpec = com.example.ui.scale.LocalResponsiveUiSpec.current
     val isLiveNow = effectiveNowMs in program.startTime until program.endTime
     val durationMinutes = ((program.endTime - program.startTime) / 60_000L).coerceAtLeast(1L)
+    val remainingMinutes = if (isLiveNow) {
+        (((program.endTime - effectiveNowMs) + 59_999L) / 60_000L).coerceAtLeast(1L)
+    } else 0L
+    val liveProgress = if (isLiveNow) {
+        val total = (program.endTime - program.startTime).coerceAtLeast(1L)
+        val elapsed = (effectiveNowMs - program.startTime).coerceAtLeast(0L)
+        (elapsed.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    } else 0f
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
             color = SurfaceCard,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             border = BorderStroke(1.5.dp, ElectricBlue),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth(if (uiSpec.isLargeScreen) 0.72f else 0.92f)
+                .widthIn(max = uiSpec.detailSheetMaxWidthDp.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
+                    .padding(if (uiSpec.isLargeScreen) 24.dp else 18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -1439,13 +1529,13 @@ private fun EpgProgramDetailDialog(
                         Text(
                             text = channel.name,
                             color = ElectricBlue,
-                            fontSize = 13.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
                             text = "✓ EPG Programm (${program.channelTvgId.ifBlank { channel.countryCode.ifBlank { "Live TV" } }})",
                             color = Color(0xFF10B981),
-                            fontSize = 10.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -1455,9 +1545,9 @@ private fun EpgProgramDetailDialog(
                             shape = RoundedCornerShape(6.dp)
                         ) {
                             Text(
-                                text = if (isEnglish) "● LIVE NOW" else "● LÄUFT JETZT",
+                                text = if (isEnglish) "● LIVE • $remainingMinutes min left" else "● LIVE • Noch $remainingMinutes Min.",
                                 color = Color.White,
-                                fontSize = 10.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
@@ -1468,9 +1558,21 @@ private fun EpgProgramDetailDialog(
                 Text(
                     text = program.title,
                     color = TextPrimary,
-                    fontSize = 17.sp,
+                    fontSize = uiSpec.detailTitleSp.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
+
+                if (isLiveNow) {
+                    LinearProgressIndicator(
+                        progress = { liveProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = ElectricBlue,
+                        trackColor = NavyDeep
+                    )
+                }
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1484,7 +1586,7 @@ private fun EpgProgramDetailDialog(
                         Text(
                             text = "🕒 ${formatEpgTime(program.startTime, epgTimezone)} - ${formatEpgTime(program.endTime, epgTimezone)} Uhr ($durationMinutes Min.)",
                             color = TextPrimary,
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
@@ -1497,7 +1599,7 @@ private fun EpgProgramDetailDialog(
                             Text(
                                 text = program.category,
                                 color = ElectricBlue,
-                                fontSize = 11.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
@@ -1514,9 +1616,10 @@ private fun EpgProgramDetailDialog(
                     ) {
                         Text(
                             text = program.description,
-                            color = TextSecondary,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(12.dp)
+                            color = TextPrimary.copy(alpha = 0.92f),
+                            fontSize = uiSpec.detailBodySp.sp,
+                            lineHeight = uiSpec.detailBodyLineHeightSp.sp,
+                            modifier = Modifier.padding(14.dp)
                         )
                     }
                 }

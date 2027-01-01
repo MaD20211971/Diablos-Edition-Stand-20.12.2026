@@ -104,9 +104,12 @@ fun TvNavigationRail(
     onReturnToKoolTv: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val uiSpec = com.example.ui.scale.LocalResponsiveUiSpec.current
     var isExpanded by remember { mutableStateOf(true) }
+    val expandedWidthDp = (196f + (uiSpec.railWidthDp - 96f).coerceAtLeast(0f) * 1.4f).coerceIn(196f, 290f)
+    val collapsedWidthDp = uiSpec.railWidthDp.coerceIn(78f, 128f)
     val railWidth by animateDpAsState(
-        targetValue = if (isExpanded) 196.dp else 78.dp,
+        targetValue = if (isExpanded) expandedWidthDp.dp else collapsedWidthDp.dp,
         animationSpec = tween(durationMillis = 220),
         label = "tv_rail_width"
     )
@@ -153,7 +156,7 @@ fun TvNavigationRail(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(if (uiSpec.isLargeScreen) 46.dp else 38.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(
                                 Brush.linearGradient(
@@ -166,7 +169,7 @@ fun TvNavigationRail(
                         Image(
                             painter = painterResource(id = R.drawable.diablos_emblem_transparent),
                             contentDescription = "Diablos Edition",
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(if (uiSpec.isLargeScreen) 38.dp else 32.dp)
                         )
                     }
 
@@ -175,7 +178,7 @@ fun TvNavigationRail(
                             Text(
                                 text = "Diablos Edition",
                                 color = TextPrimary,
-                                fontSize = 14.sp,
+                                fontSize = if (uiSpec.isLargeScreen) 16.sp else 14.sp,
                                 fontWeight = FontWeight.Black,
                                 letterSpacing = 0.6.sp,
                                 maxLines = 1
@@ -191,9 +194,9 @@ fun TvNavigationRail(
                                         .background(AccentEmerald)
                                 )
                                 Text(
-                                    text = "IPTV Suite",
+                                    text = "IPTV Suite · V.7.0",
                                     color = GoldLight,
-                                    fontSize = 10.sp,
+                                    fontSize = if (uiSpec.isLargeScreen) 11.sp else 10.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
@@ -420,6 +423,7 @@ private fun TvNavRailItem(
     testTag: String,
     onClick: () -> Unit
 ) {
+    val uiSpec = com.example.ui.scale.LocalResponsiveUiSpec.current
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
 
@@ -469,7 +473,7 @@ private fun TvNavRailItem(
             .focusable(interactionSource = interactionSource)
             .padding(
                 horizontal = if (isExpanded) 10.dp else 4.dp,
-                vertical = if (isExpanded) 9.dp else 7.dp
+                vertical = if (isExpanded) (uiSpec.railItemVerticalPaddingDp + 5f).dp else uiSpec.railItemVerticalPaddingDp.dp
             )
             .testTag(testTag)
     ) {
@@ -488,7 +492,7 @@ private fun TvNavRailItem(
                     Box(
                         modifier = Modifier
                             .width(3.dp)
-                            .height(18.dp)
+                            .height(if (uiSpec.isLargeScreen) 24.dp else 18.dp)
                             .clip(RoundedCornerShape(2.dp))
                             .background(
                                 when {
@@ -503,12 +507,12 @@ private fun TvNavRailItem(
                         imageVector = icon,
                         contentDescription = label,
                         tint = iconTint,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size((uiSpec.railIconSizeDp - 2f).coerceAtLeast(20f).dp)
                     )
 
                     Text(
                         text = label,
-                        fontSize = 12.5.sp,
+                        fontSize = (uiSpec.railLabelSp + 1.5f).coerceAtLeast(12.5f).sp,
                         fontWeight = if (isSelected || isFocused) FontWeight.Bold else FontWeight.Medium,
                         color = textColor,
                         maxLines = 1,
@@ -546,7 +550,7 @@ private fun TvNavRailItem(
                         imageVector = icon,
                         contentDescription = label,
                         tint = iconTint,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(uiSpec.railIconSizeDp.dp)
                     )
 
                     if (count != null && count > 0) {
@@ -571,7 +575,7 @@ private fun TvNavRailItem(
 
                 Text(
                     text = label,
-                    fontSize = 9.sp,
+                    fontSize = (uiSpec.railLabelSp - 1f).coerceAtLeast(9f).sp,
                     fontWeight = if (isSelected || isFocused) FontWeight.Bold else FontWeight.Medium,
                     color = textColor,
                     maxLines = 1,

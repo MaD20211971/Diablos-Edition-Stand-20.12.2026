@@ -150,13 +150,28 @@ object CastLanMediaServer {
         val lanIp = resolveLanIpv4Address(targetHost) ?: "127.0.0.1"
         val token = UUID.randomUUID().toString().replace("-", "").take(16)
         val isLocal = stream.isLocalOfflineMedia()
-        val headers = MhubNetworkGuard.sanitizeStreamHeaders(stream.headers).toMutableMap()
+        val headers = stripIcyMetadataHeaders(
+            MhubNetworkGuard.sanitizeStreamHeaders(stream.headers)
+        ).toMutableMap()
         if (!isLocal && headers.keys.none { it.equals("user-agent", ignoreCase = true) }) {
             headers["User-Agent"] = if (stream.isLive) "MediaHubMX/2" else StreamValidator.BROWSER_USER_AGENT
         }
-        val detectedAudio = isAudioOnly || inferIsAudioStream(stream.streamUrl, stream.mimeType)
-        val mimeType = inferCastMimeType(stream.streamUrl, stream.isLive, stream.mimeType, detectedAudio)
-        val ext = inferEndpointExtension(stream.streamUrl, stream.isLive, mimeType, detectedAudio)
+        val detectedAudio = isAudioOnly ||
+            stream.isRadio ||
+            inferIsAudioStream(stream.streamUrl, stream.mimeType, stream.radioCodecHint)
+        val isHlsRadio = detectedAudio && (
+            stream.streamUrl.substringBefore('?').substringBefore('#').endsWith(".m3u8", ignoreCase = true) ||
+                stream.mimeType.orEmpty().contains("mpegurl", ignoreCase = true) ||
+                stream.radioCodecHint.orEmpty().contains("hls", ignoreCase = true)
+            )
+        val mimeType = inferCastMimeType(
+            streamUrl = stream.streamUrl,
+            isLive = stream.isLive,
+            declaredMime = stream.mimeType,
+            isAudioOnly = detectedAudio,
+            codecHint = stream.radioCodecHint
+        )
+        val ext = inferEndpointExtension(stream.streamUrl, stream.isLive, mimeType, detectedAudio && !isHlsRadio)
 
         synchronized(lock) {
             entries[token] = RegisteredCastEntry(
@@ -173,10 +188,10 @@ object CastLanMediaServer {
             )
         }
 
-        val isHlsCapableBridge = !isLocal && !detectedAudio && (
+        val isHlsCapableBridge = !isLocal && (!detectedAudio || isHlsRadio) && (
             mimeType.contains("mpegurl", ignoreCase = true) ||
                 stream.streamUrl.substringBefore('?').endsWith(".m3u8", ignoreCase = true) ||
-                stream.isLive
+                (stream.isLive && !detectedAudio)
             )
         val tsBridgeUrl = if (isHlsCapableBridge) {
             "http://$lanIp:$port/cast/ts/$token.ts"
@@ -187,6 +202,12 @@ object CastLanMediaServer {
             !MhubNetworkGuard.isBlockedLocalOrPrivateUrl(stream.streamUrl)
         ) {
             stream.streamUrl
+        } else {
+            null
+        }
+
+        val localArtUrl = if (detectedAudio) {
+            "http://$lanIp:$port/cast/art/$token.jpg"
         } else {
             null
         }
@@ -205,12 +226,34 @@ object CastLanMediaServer {
             tsBridgeStreamUrl = tsBridgeUrl,
             directStreamUrl = directCandidate,
             isAudioOnly = detectedAudio,
-            startPositionMs = stream.startPositionMs
+            startPositionMs = stream.startPositionMs,
+            localArtUrl = localArtUrl
         )
         currentWebEndpoint = endpoint
         webIsPlaying = true
         webRevision.incrementAndGet()
         return endpoint
+    }
+
+    fun updateActiveStreamMetadata(title: String, subtitle: String) {
+        val current = currentWebEndpoint ?: return
+        val nextTitle = title.ifBlank { current.title }
+        val nextSubtitle = subtitle.ifBlank { current.subtitle }
+        if (nextTitle == current.title && nextSubtitle == current.subtitle) return
+        synchronized(lock) {
+            entries[current.token]?.let { existing ->
+                entries[current.token] = existing.copy(
+                    title = nextTitle,
+                    subtitle = nextSubtitle
+                )
+            }
+        }
+        CastArtworkRenderer.evictToken(current.token)
+        currentWebEndpoint = current.copy(
+            title = nextTitle,
+            subtitle = nextSubtitle
+        )
+        webRevision.incrementAndGet()
     }
 
     fun setWebPlaybackPlaying(playing: Boolean) {
@@ -299,10 +342,31 @@ object CastLanMediaServer {
         return candidates
     }
 
-    internal fun inferIsAudioStream(streamUrl: String, declaredMime: String?): Boolean {
+    internal fun stripIcyMetadataHeaders(headers: Map<String, String>): Map<String, String> {
+        // Smart TVs / DLNA renderers do NOT parse interleaved Shoutcast ICY metadata frames;
+        // sending Icy-MetaData: 1 upstream injects non-audio bytes every icy-metaint bytes and
+        // causes instant decoder crashes ("unerwarteter Fehler") on Samsung/LG/Sony/Philips TVs.
+        return headers.filterKeys { key ->
+            !key.equals("Icy-MetaData", ignoreCase = true)
+        }
+    }
+
+    internal fun inferIsAudioStream(
+        streamUrl: String,
+        declaredMime: String?,
+        codecHint: String? = null
+    ): Boolean {
         val clean = streamUrl.substringBefore('?').substringBefore('#').lowercase(Locale.US)
         val lower = declaredMime.orEmpty().lowercase(Locale.US)
+        val hint = codecHint.orEmpty().lowercase(Locale.US)
         return lower.startsWith("audio/") ||
+            hint.contains("mp3") ||
+            hint.contains("aac") ||
+            hint.contains("ogg") ||
+            hint.contains("vorbis") ||
+            hint.contains("flac") ||
+            hint.contains("opus") ||
+            hint.contains("wav") ||
             clean.endsWith(".mp3") ||
             clean.endsWith(".aac") ||
             clean.endsWith(".ogg") ||
@@ -315,24 +379,34 @@ object CastLanMediaServer {
         streamUrl: String,
         isLive: Boolean,
         declaredMime: String?,
-        isAudioOnly: Boolean = false
+        isAudioOnly: Boolean = false,
+        codecHint: String? = null
     ): String {
         val clean = streamUrl.substringBefore('?').substringBefore('#').lowercase(Locale.US)
+        val fullLower = streamUrl.lowercase(Locale.US)
         val lower = declaredMime.orEmpty().lowercase(Locale.US)
+        val hint = codecHint.orEmpty().lowercase(Locale.US)
+        val isHls = clean.endsWith(".m3u8") ||
+            lower.contains("mpegurl") ||
+            lower.contains("m3u8") ||
+            hint.contains("hls") ||
+            (clean.endsWith("master.txt") && clean.contains("/m3u8/"))
+        if (isHls) {
+            return "application/vnd.apple.mpegurl"
+        }
         if (isAudioOnly || lower.startsWith("audio/")) {
             return when {
-                clean.endsWith(".aac") || lower.contains("aac") -> "audio/aac"
-                clean.endsWith(".ogg") || lower.contains("ogg") -> "audio/ogg"
-                clean.endsWith(".flac") || lower.contains("flac") -> "audio/flac"
-                clean.endsWith(".m4a") || lower.contains("mp4") -> "audio/mp4"
+                clean.endsWith(".aac") || lower.contains("aac") || hint.contains("aac") ||
+                    fullLower.contains("/aac") || fullLower.contains("format=aac") -> "audio/aac"
+                clean.endsWith(".ogg") || lower.contains("ogg") || hint.contains("ogg") ||
+                    hint.contains("vorbis") || hint.contains("opus") || fullLower.contains("/ogg") -> "audio/ogg"
+                clean.endsWith(".flac") || lower.contains("flac") || hint.contains("flac") ||
+                    fullLower.contains("/flac") -> "audio/flac"
+                clean.endsWith(".m4a") || lower.contains("mp4") || hint.contains("m4a") -> "audio/mp4"
                 else -> "audio/mpeg"
             }
         }
         return when {
-            clean.endsWith(".m3u8") ||
-                lower.contains("mpegurl") ||
-                lower.contains("m3u8") ||
-                (clean.endsWith("master.txt") && clean.contains("/m3u8/")) -> "application/vnd.apple.mpegurl"
             clean.endsWith(".mpd") || lower.contains("dash") -> "application/dash+xml"
             clean.endsWith(".ts") || lower.contains("mp2t") || lower.contains("mpegts") -> "video/mp2t"
             clean.endsWith(".mp4") || lower.contains("mp4") -> "video/mp4"
@@ -340,6 +414,24 @@ object CastLanMediaServer {
             clean.endsWith(".webm") || lower.contains("webm") -> "video/webm"
             isLive -> "application/vnd.apple.mpegurl"
             else -> "video/mp4"
+        }
+    }
+
+    internal fun normalizeAudioMimeType(rawContentType: String?, fallbackMime: String): String {
+        val base = rawContentType.orEmpty()
+            .substringBefore(';')
+            .trim()
+            .lowercase(Locale.US)
+        val fallbackClean = fallbackMime.substringBefore(';').trim().lowercase(Locale.US)
+            .takeIf { it.startsWith("audio/") } ?: "audio/mpeg"
+        return when (base) {
+            "", "application/octet-stream", "binary/octet-stream", "text/plain", "text/html" -> fallbackClean
+            "audio/mp3", "audio/x-mp3", "audio/mpeg3", "audio/x-mpeg3", "audio/x-mpeg", "audio/mpg", "audio/x-mpg" -> "audio/mpeg"
+            "audio/x-aac", "audio/aacp", "audio/x-hx-aac-adts", "audio/mp4a-latm" -> "audio/aac"
+            "audio/x-ogg", "application/ogg", "audio/vorbis" -> "audio/ogg"
+            "audio/x-flac" -> "audio/flac"
+            "audio/x-m4a" -> "audio/mp4"
+            else -> if (base.startsWith("audio/")) base else fallbackClean
         }
     }
 
@@ -366,18 +458,19 @@ object CastLanMediaServer {
         val lower = mimeType.lowercase(Locale.US)
         val pnPrefix = when {
             lower.contains("mp2t") || lower.contains("mpegts") -> "DLNA.ORG_PN=MPEG_TS_HD_EU_ISO;"
-            lower.contains("mp4") -> "DLNA.ORG_PN=AVC_MP4_HP_HD_AAC;"
-            lower.contains("audio/mpeg") -> "DLNA.ORG_PN=MP3;"
-            lower.contains("audio/aac") -> "DLNA.ORG_PN=AAC_ISO_320;"
+            lower.contains("mp4") && !lower.startsWith("audio/") -> "DLNA.ORG_PN=AVC_MP4_HP_HD_AAC;"
+            lower.contains("audio/mpeg") && !isLive -> "DLNA.ORG_PN=MP3;"
+            lower.contains("audio/aac") && !isLive -> "DLNA.ORG_PN=AAC_ISO_320;"
             else -> ""
         }
         // 01700000... = Streaming transfer mode + background/interactive/DLNA v1.5 flags
-        val flags = if (isLive) {
-            "01700000000000000000000000000000"
-        } else {
-            "01700000000000000000000000000000"
-        }
+        val flags = "01700000000000000000000000000000"
         return "${pnPrefix}DLNA.ORG_OP=$op;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=$flags"
+    }
+
+    internal fun buildDlnaImageContentFeaturesHeader(isPng: Boolean = false): String {
+        val profile = if (isPng) "PNG_LRG" else "JPEG_MED"
+        return "DLNA.ORG_PN=$profile;DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=00D00000000000000000000000000000"
     }
 
     internal fun buildWebStatusJson(hostHeader: String?, port: Int): String {
@@ -395,6 +488,17 @@ object CastLanMediaServer {
             } else {
                 endpoint.streamUrl
             }
+            val rawArt = endpoint.localArtUrl?.takeIf { it.isNotBlank() } ?: endpoint.posterUrl
+            val artPath = if (!endpoint.localArtUrl.isNullOrBlank()) {
+                endpoint.localArtUrl.substringAfter(":${endpoint.port}", "")
+            } else {
+                ""
+            }
+            val resolvedArtUrl = if (artPath.startsWith("/")) {
+                "http://$baseHost$artPath"
+            } else {
+                rawArt
+            }
             json.put("active", true)
             json.put("title", endpoint.title)
             json.put("subtitle", endpoint.subtitle)
@@ -402,6 +506,9 @@ object CastLanMediaServer {
             json.put("isAudioOnly", endpoint.isAudioOnly)
             json.put("mimeType", endpoint.mimeType)
             json.put("streamUrl", resolvedStreamUrl)
+            json.put("posterUrl", endpoint.posterUrl)
+            json.put("artUrl", resolvedArtUrl)
+            json.put("badgeUrl", "http://$baseHost/cast/badge.png")
         } else {
             json.put("active", false)
             json.put("title", "Diablos Edition")
@@ -410,6 +517,9 @@ object CastLanMediaServer {
             json.put("isAudioOnly", false)
             json.put("mimeType", "")
             json.put("streamUrl", "")
+            json.put("posterUrl", "")
+            json.put("artUrl", "")
+            json.put("badgeUrl", "http://$baseHost/cast/badge.png")
         }
         return json.toString()
     }
@@ -429,6 +539,43 @@ object CastLanMediaServer {
   .badge { font-size: 12px; padding: 4px 10px; border-radius: 6px; background: #D41122; color: #FFFFFF; font-weight: 800; display: none; }
   main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 16px; gap: 14px; }
   video { width: 100%; max-width: 1280px; max-height: 76vh; background: #000; border-radius: 14px; border: 1.5px solid #3E3832; outline: none; }
+  #radioStage {
+    display: none; position: relative; width: 100%; max-width: 1280px; aspect-ratio: 16 / 9; max-height: 72vh;
+    background: radial-gradient(circle at 28% 50%, rgba(212,17,34,0.34), rgba(10,10,12,0.98) 60%);
+    border-radius: 16px; border: 2px solid #3E3832; overflow: hidden; align-items: center; justify-content: center;
+    padding: 28px;
+  }
+  #radioArt {
+    width: 100%; height: 100%; object-fit: contain; border-radius: 10px; position: relative; z-index: 1;
+  }
+  #radioBadge {
+    position: absolute; width: 76px; height: 76px; object-fit: contain; z-index: 3; pointer-events: none;
+    filter: drop-shadow(0 0 18px rgba(229,9,47,0.85));
+    top: 18px; right: 20px;
+    animation: floatBadger 9s ease-in-out infinite alternate;
+  }
+  #radioStage.paused #radioBadge, #radioStage.paused .eq-bar { animation-play-state: paused; }
+  @keyframes floatBadger {
+    0% { transform: translate(0, 0) scale(1); }
+    50% { transform: translate(-28px, 18px) scale(1.06); }
+    100% { transform: translate(-6px, 34px) scale(0.98); }
+  }
+  .eq-wrap {
+    position: absolute; left: 28px; right: 28px; bottom: 18px; height: 42px; display: flex; align-items: flex-end;
+    justify-content: center; gap: 7px; z-index: 2; pointer-events: none;
+  }
+  .eq-bar {
+    width: 8px; border-radius: 4px; background: linear-gradient(to top, #D41122, #FFD000);
+    animation: eqPulse 0.9s ease-in-out infinite alternate;
+  }
+  .eq-bar:nth-child(2n) { animation-duration: 0.65s; }
+  .eq-bar:nth-child(3n) { animation-duration: 1.1s; }
+  .eq-bar:nth-child(4n) { animation-delay: 0.2s; }
+  .eq-bar:nth-child(5n) { animation-delay: 0.35s; }
+  @keyframes eqPulse {
+    from { height: 8px; opacity: 0.65; }
+    to { height: 38px; opacity: 1; }
+  }
   .meta { width: 100%; max-width: 1280px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
   #title { font-size: 22px; font-weight: 800; color: #FFFFFF; }
   #subtitle { font-size: 14px; color: #E2E2E2; margin-top: 2px; }
@@ -464,6 +611,16 @@ object CastLanMediaServer {
     <span id="liveBadge" class="badge">LIVE</span>
   </header>
   <main>
+    <div id="radioStage" aria-label="Radio Bild und Visualizer">
+      <img id="radioArt" alt="Radio Senderbild" />
+      <img id="radioBadge" src="/cast/badge.png" alt="Badgers Logo" onerror="this.style.display='none';" />
+      <div class="eq-wrap" aria-hidden="true">
+        <div class="eq-bar"></div><div class="eq-bar"></div><div class="eq-bar"></div><div class="eq-bar"></div>
+        <div class="eq-bar"></div><div class="eq-bar"></div><div class="eq-bar"></div><div class="eq-bar"></div>
+        <div class="eq-bar"></div><div class="eq-bar"></div><div class="eq-bar"></div><div class="eq-bar"></div>
+        <div class="eq-bar"></div><div class="eq-bar"></div><div class="eq-bar"></div><div class="eq-bar"></div>
+      </div>
+    </div>
     <video id="player" controls autoplay playsinline></video>
     <div class="meta">
       <div>
@@ -481,6 +638,9 @@ object CastLanMediaServer {
 <script>
 (function() {
   var video = document.getElementById('player');
+  var radioStage = document.getElementById('radioStage');
+  var radioArt = document.getElementById('radioArt');
+  var radioBadge = document.getElementById('radioBadge');
   var titleEl = document.getElementById('title');
   var subtitleEl = document.getElementById('subtitle');
   var liveBadge = document.getElementById('liveBadge');
@@ -489,17 +649,20 @@ object CastLanMediaServer {
   var muteBtn = document.getElementById('muteBtn');
   var hlsInstance = null;
   var currentUrl = '';
+  var currentArt = '';
+  var isRadioMode = false;
   var lastRev = -1;
 
   function toggleFullscreen() {
+    var target = isRadioMode ? radioStage : video;
     if (document.fullscreenElement) {
       if (document.exitFullscreen) document.exitFullscreen();
-    } else if (video.requestFullscreen) {
-      video.requestFullscreen();
-    } else if (video.webkitEnterFullscreen) {
-      video.webkitEnterFullscreen();
-    } else if (video.webkitRequestFullscreen) {
-      video.webkitRequestFullscreen();
+    } else if (target.requestFullscreen) {
+      target.requestFullscreen();
+    } else if (target.webkitEnterFullscreen) {
+      target.webkitEnterFullscreen();
+    } else if (target.webkitRequestFullscreen) {
+      target.webkitRequestFullscreen();
     }
   }
 
@@ -556,6 +719,28 @@ object CastLanMediaServer {
     }
   }
 
+  function applyVisualMode(data) {
+    isRadioMode = !!(data.active && data.isAudioOnly);
+    if (isRadioMode) {
+      radioStage.style.display = 'flex';
+      video.style.display = 'none';
+      if (data.playing) radioStage.classList.remove('paused');
+      else radioStage.classList.add('paused');
+      var nextArt = data.artUrl || data.posterUrl || '';
+      if (data.badgeUrl) radioBadge.src = data.badgeUrl;
+      if (nextArt) {
+        var busted = nextArt + (nextArt.indexOf('?') === -1 ? '?r=' : '&r=') + data.revision;
+        if (busted !== currentArt) {
+          currentArt = busted;
+          radioArt.src = busted;
+        }
+      }
+    } else {
+      radioStage.style.display = 'none';
+      video.style.display = 'block';
+    }
+  }
+
   function pollStatus() {
     fetch('/api/cast/status', { cache: 'no-store' })
       .then(function(r) { return r.json(); })
@@ -565,6 +750,7 @@ object CastLanMediaServer {
         titleEl.textContent = data.title || 'Diablos Edition';
         subtitleEl.textContent = data.subtitle || (data.active ? 'Wiedergabe aktiv' : 'Warte auf Stream…');
         liveBadge.style.display = data.isLive ? 'inline-block' : 'none';
+        applyVisualMode(data);
         if (typeof data.volume === 'number') {
           try { video.volume = Math.max(0, Math.min(1, data.volume)); } catch(e) {}
         }
@@ -684,6 +870,41 @@ object CastLanMediaServer {
                         val jsonBytes = buildWebStatusJson(requestHeaders["host"], port)
                             .toByteArray(StandardCharsets.UTF_8)
                         writeStaticResponse(output, "application/json; charset=utf-8", jsonBytes, method == "HEAD")
+                        return
+                    }
+                    path == "/cast/badge.png" -> {
+                        val badgeBytes = CastArtworkRenderer.loadBadgePngBytes(appContext)
+                        if (badgeBytes == null) {
+                            writeSimpleError(output, 404, "Badge Not Found")
+                            return
+                        }
+                        writeDlnaImageResponse(output, "image/png", badgeBytes, isPng = true, headOnly = method == "HEAD")
+                        return
+                    }
+                    path.startsWith("/cast/art/") -> {
+                        val token = path.removePrefix("/cast/art/").substringBefore('.')
+                        val entry = synchronized(lock) { entries[token] }
+                        val jpegBytes = if (entry != null) {
+                            CastArtworkRenderer.renderRadioArtworkJpeg(
+                                context = appContext,
+                                token = entry.token,
+                                title = entry.title,
+                                subtitle = entry.subtitle,
+                                posterUrl = entry.posterUrl
+                            )
+                        } else {
+                            null
+                        }
+                        if (jpegBytes != null) {
+                            writeDlnaImageResponse(output, "image/jpeg", jpegBytes, isPng = false, headOnly = method == "HEAD")
+                        } else {
+                            val fallbackPng = CastArtworkRenderer.loadBadgePngBytes(appContext)
+                            if (fallbackPng != null) {
+                                writeDlnaImageResponse(output, "image/png", fallbackPng, isPng = true, headOnly = method == "HEAD")
+                            } else {
+                                writeSimpleError(output, 404, "Artwork Not Found")
+                            }
+                        }
                         return
                     }
                     path.startsWith("/cast/ts/") -> {
@@ -1195,15 +1416,51 @@ object CastLanMediaServer {
         val lowerPath = upstreamUrl.substringBefore('?').substringBefore('#').lowercase(Locale.US)
         val looksLikeHls = lowerPath.endsWith(".m3u8") ||
             entry.mimeType.contains("mpegurl", ignoreCase = true)
+        val isLiveAudio = entry.isAudioOnly && entry.isLive && !looksLikeHls
         val allowRange = !entry.isLive && !looksLikeHls
 
-        executeUpstreamWithFallbacks(
-            client = activeClient,
-            upstreamUrl = upstreamUrl,
-            clientMethod = method,
-            entryHeaders = entry.headers,
-            clientRangeHeader = if (allowRange) rangeHeader else null
-        ).use { resp ->
+        // Answer TV HEAD probes for live radio immediately without consuming a second Icecast slot
+        if (isLiveAudio && method == "HEAD") {
+            val cleanAudioMime = normalizeAudioMimeType(null, entry.mimeType)
+            val features = buildDlnaContentFeaturesHeader(cleanAudioMime, isLive = true)
+            val headText = buildString {
+                append("HTTP/1.1 200 OK\r\n")
+                append("Content-Type: $cleanAudioMime\r\n")
+                append("Accept-Ranges: none\r\n")
+                append("Access-Control-Allow-Origin: *\r\n")
+                append("Access-Control-Allow-Headers: *\r\n")
+                append("Access-Control-Expose-Headers: Content-Type\r\n")
+                append("transferMode.dlna.org: Streaming\r\n")
+                append("contentFeatures.dlna.org: $features\r\n")
+                append("realTimeInfo.dlna.org: DLNA.ORG_TLAG=*\r\n")
+                append("Cache-Control: no-cache, no-store\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            output.write(headText.toByteArray(StandardCharsets.US_ASCII))
+            output.flush()
+            return
+        }
+
+        val response = try {
+            executeUpstreamWithFallbacks(
+                client = activeClient,
+                upstreamUrl = upstreamUrl,
+                clientMethod = method,
+                entryHeaders = entry.headers,
+                clientRangeHeader = if (allowRange) rangeHeader else null
+            )
+        } catch (protoErr: java.net.ProtocolException) {
+            if (isLiveAudio &&
+                upstreamUrl.startsWith("http://", ignoreCase = true) &&
+                protoErr.message.orEmpty().contains("ICY", ignoreCase = true)
+            ) {
+                serveRawShoutcastHttpStream(entry, upstreamUrl, output)
+                return
+            }
+            throw protoErr
+        }
+
+        response.use { resp ->
             val statusCode = resp.code
             val statusMsg = resp.message.ifBlank { if (statusCode == 206) "Partial Content" else "OK" }
                 .replace("\r", "").replace("\n", "")
@@ -1212,7 +1469,7 @@ object CastLanMediaServer {
             val effectiveUrl = resp.request.url.toString()
             val body = resp.body
 
-            if (isPlaylistResponse(effectiveUrl, contentType, body) && statusCode in 200..299 && body != null) {
+            if (!isLiveAudio && isPlaylistResponse(effectiveUrl, contentType, body) && statusCode in 200..299 && body != null) {
                 val rawPlaylist = if (method == "HEAD") {
                     if (resp.request.method == "GET") body.string() else ""
                 } else {
@@ -1254,8 +1511,17 @@ object CastLanMediaServer {
                 return
             }
 
-            val contentLengthHeader = resp.header("Content-Length")?.replace("\r", "")?.replace("\n", "")
-            val resolvedMime = contentType.ifBlank { entry.mimeType }
+            val rawContentLength = resp.header("Content-Length")?.replace("\r", "")?.replace("\n", "")
+            val contentLengthHeader = if (isLiveAudio && (rawContentLength == null || rawContentLength == "0")) {
+                null
+            } else {
+                rawContentLength
+            }
+            val resolvedMime = if (entry.isAudioOnly) {
+                normalizeAudioMimeType(contentType, entry.mimeType)
+            } else {
+                contentType.ifBlank { entry.mimeType }
+            }
             val features = buildDlnaContentFeaturesHeader(resolvedMime, isLive = entry.isLive)
             val headerText = buildString {
                 append("HTTP/1.1 $statusCode $statusMsg\r\n")
@@ -1285,7 +1551,7 @@ object CastLanMediaServer {
             if (method != "HEAD" && body != null) {
                 val isUnboundedLive = entry.isLive || contentLengthHeader == null
                 body.byteStream().use { upstream ->
-                    val buffer = ByteArray(16 * 1024)
+                    val buffer = ByteArray(if (isLiveAudio) 8 * 1024 else 16 * 1024)
                     while (true) {
                         val read = upstream.read(buffer)
                         if (read <= 0) break
@@ -1294,6 +1560,71 @@ object CastLanMediaServer {
                     }
                     output.flush()
                 }
+            }
+        }
+    }
+
+    /**
+     * Fallback for legacy Shoutcast v1 HTTP radio servers returning "ICY 200 OK",
+     * which OkHttp strictly rejects with ProtocolException.
+     */
+    private fun serveRawShoutcastHttpStream(
+        entry: RegisteredCastEntry,
+        upstreamUrl: String,
+        output: BufferedOutputStream
+    ) {
+        val uri = runCatching { URI(upstreamUrl) }.getOrNull() ?: return
+        val host = uri.host?.takeIf { it.isNotBlank() } ?: return
+        if (!upstreamUrl.startsWith("http://", ignoreCase = true)) return
+        if (MhubNetworkGuard.isBlockedLocalOrPrivateUrl(upstreamUrl)) return
+        val port = if (uri.port > 0) uri.port else 80
+        val rawPath = buildString {
+            append(uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/")
+            if (!uri.rawQuery.isNullOrEmpty()) {
+                append('?')
+                append(uri.rawQuery)
+            }
+        }
+        val ua = entry.headers.entries.firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
+            ?: "KoolTVMeGa5/5.0"
+
+        Socket().use { sock ->
+            sock.connect(java.net.InetSocketAddress(host, port), 10_000)
+            sock.soTimeout = 30_000
+            val out = sock.getOutputStream()
+            val req = "GET $rawPath HTTP/1.0\r\nHost: $host:$port\r\nUser-Agent: $ua\r\nIcy-MetaData: 0\r\nConnection: close\r\n\r\n"
+            out.write(req.toByteArray(StandardCharsets.US_ASCII))
+            out.flush()
+
+            val inp = BufferedInputStream(sock.getInputStream(), 16 * 1024)
+            val headText = readHttpHeaders(inp) ?: return
+            val lines = headText.split("\r\n")
+            val contentTypeLine = lines.firstOrNull { it.startsWith("content-type:", ignoreCase = true) }
+                ?.substringAfter(':')
+                ?.trim()
+            val cleanMime = normalizeAudioMimeType(contentTypeLine, entry.mimeType)
+            val features = buildDlnaContentFeaturesHeader(cleanMime, isLive = true)
+            val respHeader = buildString {
+                append("HTTP/1.1 200 OK\r\n")
+                append("Content-Type: $cleanMime\r\n")
+                append("Accept-Ranges: none\r\n")
+                append("Access-Control-Allow-Origin: *\r\n")
+                append("Access-Control-Allow-Headers: *\r\n")
+                append("transferMode.dlna.org: Streaming\r\n")
+                append("contentFeatures.dlna.org: $features\r\n")
+                append("realTimeInfo.dlna.org: DLNA.ORG_TLAG=*\r\n")
+                append("Cache-Control: no-cache, no-store\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            output.write(respHeader.toByteArray(StandardCharsets.US_ASCII))
+            output.flush()
+
+            val buf = ByteArray(8 * 1024)
+            while (true) {
+                val read = inp.read(buf)
+                if (read <= 0) break
+                output.write(buf, 0, read)
+                output.flush()
             }
         }
     }
@@ -1342,7 +1673,11 @@ object CastLanMediaServer {
         val builder = Request.Builder().url(upstreamUrl)
         if (method == "HEAD") builder.head() else builder.get()
         entryHeaders.forEach { (k, v) ->
-            if (k.isNotBlank() && v.isNotBlank() && !k.equals("Host", ignoreCase = true)) {
+            if (k.isNotBlank() &&
+                v.isNotBlank() &&
+                !k.equals("Host", ignoreCase = true) &&
+                !k.equals("Icy-MetaData", ignoreCase = true)
+            ) {
                 builder.header(k, v)
             }
         }
@@ -1390,6 +1725,31 @@ object CastLanMediaServer {
             append("Content-Length: ${bytes.size}\r\n")
             append("Access-Control-Allow-Origin: *\r\n")
             append("Cache-Control: no-store\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(header.toByteArray(StandardCharsets.US_ASCII))
+        if (!headOnly && bytes.isNotEmpty()) {
+            output.write(bytes)
+        }
+        output.flush()
+    }
+
+    private fun writeDlnaImageResponse(
+        output: BufferedOutputStream,
+        contentType: String,
+        bytes: ByteArray,
+        isPng: Boolean,
+        headOnly: Boolean
+    ) {
+        val features = buildDlnaImageContentFeaturesHeader(isPng = isPng)
+        val header = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: $contentType\r\n")
+            append("Content-Length: ${bytes.size}\r\n")
+            append("transferMode.dlna.org: Interactive\r\n")
+            append("contentFeatures.dlna.org: $features\r\n")
+            append("Access-Control-Allow-Origin: *\r\n")
+            append("Cache-Control: public, max-age=30\r\n")
             append("Connection: close\r\n\r\n")
         }
         output.write(header.toByteArray(StandardCharsets.US_ASCII))
