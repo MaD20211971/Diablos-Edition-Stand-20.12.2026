@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -14,8 +15,10 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -74,6 +77,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.data.remote.VodHosterDiagnostics
 import com.example.R
@@ -1541,7 +1546,6 @@ fun SeriesDetailBottomSheet(
     onRestartEpisode: ((VodSeries, SeriesEpisode, String?, PlayerEngine) -> Unit)? = null,
     onRemoveWatchProgress: ((String) -> Unit)? = null
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val availableSeasons = androidx.compose.runtime.remember(series.episodes) {
         series.episodes.map { it.seasonNumber }.distinct().sorted()
     }
@@ -1559,20 +1563,49 @@ fun SeriesDetailBottomSheet(
     }
 
     val uiSpec = com.example.ui.scale.LocalResponsiveUiSpec.current
-    ModalBottomSheet(
+    Dialog(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        sheetMaxWidth = uiSpec.detailSheetMaxWidthDp.dp,
-        containerColor = CharcoalSurface,
-        contentColor = TextIvory,
-        modifier = Modifier.testTag("series_detail_sheet")
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = uiSpec.detailSheetMaxWidthDp.dp)
-                .padding(horizontal = if (uiSpec.isLargeScreen) 28.dp else 20.dp)
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.65f))
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    )
+            )
+            Surface(
+                color = CharcoalSurface,
+                contentColor = TextIvory,
+                shape = RoundedCornerShape(22.dp),
+                border = BorderStroke(1.dp, CharcoalBorder),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .widthIn(max = uiSpec.detailSheetMaxWidthDp.dp)
+                    .testTag("series_detail_sheet")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = if (uiSpec.isLargeScreen) 28.dp else 20.dp,
+                            vertical = 16.dp
+                        )
+                ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
@@ -1818,7 +1851,7 @@ fun SeriesDetailBottomSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(340.dp),
+                        .weight(1f, fill = false),
                     contentPadding = PaddingValues(vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -2093,7 +2126,9 @@ fun SeriesDetailBottomSheet(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(6.dp))
+                }
+            }
         }
     }
 }

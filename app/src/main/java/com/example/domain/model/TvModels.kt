@@ -93,8 +93,25 @@ data class TvProgram(
     val description: String,
     val category: String,
     val startEpochSec: Long,
-    val stopEpochSec: Long
+    val stopEpochSec: Long,
+    val subtitle: String = "",
+    val episodeInfo: String = "",
+    val year: String = "",
+    val country: String = "",
+    val rating: String = "",
+    val directors: String = "",
+    val cast: String = "",
+    val imageUrl: String = "",
+    val extraDetails: List<Pair<String, String>> = emptyList()
 ) {
+    val formattedSubtitleOrEpisode: String
+        get() = listOf(episodeInfo.trim(), subtitle.trim())
+            .filter { it.isNotEmpty() }
+            .joinToString(" • ")
+
+    val hasMetaBadges: Boolean
+        get() = year.isNotBlank() || country.isNotBlank() || rating.isNotBlank()
+
     val durationMinutes: Int
         get() = ((stopEpochSec - startEpochSec) / 60L).toInt().coerceAtLeast(1)
 

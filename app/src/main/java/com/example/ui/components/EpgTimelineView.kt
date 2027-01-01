@@ -379,6 +379,19 @@ private fun EpgProgramBlock(
                 overflow = TextOverflow.Ellipsis
             )
 
+            val subtitleLine = program.formattedSubtitleOrEpisode
+            if (subtitleLine.isNotBlank()) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = subtitleLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ChampagneGold.copy(alpha = 0.92f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
             Spacer(modifier = Modifier.height(4.dp))
             if (program.description.isNotBlank()) {
                 Text(
@@ -388,12 +401,26 @@ private fun EpgProgramBlock(
                     maxLines = uiSpec.epgDescriptionMaxLines,
                     overflow = TextOverflow.Ellipsis
                 )
-            } else {
+            } else if (subtitleLine.isBlank()) {
                 Text(
                     text = "Laufzeit: ${program.durationMinutes} Min.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMutedGray,
                     maxLines = 1
+                )
+            }
+
+            val metaLine = listOf(program.year, program.country, program.rating)
+                .filter { it.isNotBlank() }
+                .joinToString(" • ")
+            if (metaLine.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = metaLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMutedGray,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 

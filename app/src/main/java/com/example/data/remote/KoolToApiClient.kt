@@ -698,15 +698,67 @@ class KoolToApiClient(
                         val progId = "${channelId}_$startSec"
                         if (!seenProgramIds.add(progId)) continue
                         val resolvedStop = if (stopSec > startSec) stopSec else startSec + 3600L
+                        val epDescription = extractFirstNonBlankString(
+                            ep,
+                            "longDescription", "long_desc", "description", "synopsis",
+                            "plot", "summary", "overview", "shortDescription", "short_desc", "desc"
+                        )
+                        val epCategory = extractJsonListOrString(ep, "category", "genre", "genres")
+                            .ifBlank { chGroup }
+                        val epSubtitle = extractFirstNonBlankString(
+                            ep,
+                            "subtitle", "subTitle", "sub_title", "episodeTitle",
+                            "episode_title", "episodeName", "episode_name", "sub"
+                        ).takeIf { !it.equals(epTitle, ignoreCase = true) }.orEmpty()
+                        val epEpisodeInfo = extractEpisodeInfo(ep)
+                        val epYear = extractFirstNonBlankString(
+                            ep,
+                            "year", "releaseYear", "release_year", "airDate", "air_date",
+                            "originalAirDate", "date"
+                        )
+                        val epCountry = extractJsonListOrString(ep, "country", "countries")
+                        val epRating = extractFirstNonBlankString(
+                            ep,
+                            "rating", "ageRating", "age_rating", "parentalRating",
+                            "parental_rating", "fsk", "starRating", "star_rating"
+                        )
+                        val creditsObj = ep.optJSONObject("credits")
+                        val epDirectors = extractJsonListOrString(ep, "director", "directors")
+                            .ifBlank {
+                                if (creditsObj != null) extractJsonListOrString(creditsObj, "director", "directors") else ""
+                            }
+                        val epCast = extractJsonListOrString(
+                            ep, "actors", "actor", "cast", "starCast", "star_cast", "performers", "presenter", "host"
+                        ).ifBlank {
+                            if (creditsObj != null) {
+                                extractJsonListOrString(creditsObj, "actor", "actors", "cast", "presenter", "host")
+                            } else ""
+                        }
+                        val epImageUrl = extractEpgImageUrl(ep)
+                        val epExtraDetails = extractExtraEpgDetails(
+                            ep = ep,
+                            title = epTitle,
+                            description = epDescription,
+                            subtitle = epSubtitle
+                        )
                         programs.add(
                             TvProgram(
                                 id = progId,
                                 channelId = channelId,
                                 title = epTitle,
-                                description = ep.optString("description", "").trim(),
-                                category = ep.optString("category", chGroup).trim(),
+                                description = epDescription,
+                                category = epCategory,
                                 startEpochSec = startSec,
-                                stopEpochSec = resolvedStop
+                                stopEpochSec = resolvedStop,
+                                subtitle = epSubtitle,
+                                episodeInfo = epEpisodeInfo,
+                                year = epYear,
+                                country = epCountry,
+                                rating = epRating,
+                                directors = epDirectors,
+                                cast = epCast,
+                                imageUrl = epImageUrl,
+                                extraDetails = epExtraDetails
                             )
                         )
                     }
@@ -872,6 +924,156 @@ class KoolToApiClient(
             else -> key
         }
     }
+
+    private fun extractFirstNonBlankString(obj: JSONObject, vararg keys: String): String {
+        for (key in keys) {
+            if (!obj.has(key) || obj.isNull(key)) continue
+            val value = obj.opt(key) ?: continue
+            if (value is JSONObject || value is JSONArray || value is Boolean) continue
+            val text = value.toString().trim()
+            if (text.isNotEmpty() && !text.equals("null", ignoreCase = true)) {
+                return text
+            }
+        }
+        return ""
+    }
+
+    private fun extractJsonListOrString(obj: JSONObject, vararg keys: String): String {
+        for (key in keys) {
+            if (!obj.has(key) || obj.isNull(key)) continue
+            val raw = obj.opt(key) ?: continue
+            when (raw) {
+                is JSONArray -> {
+                    val items = mutableListOf<String>()
+                    for (i in 0 until raw.length()) {
+                        val entry = raw.opt(i) ?: continue
+                        val text = when (entry) {
+                            is JSONObject -> extractFirstNonBlankString(entry, "name", "title", "value", "label")
+                            is Boolean -> ""
+                            else -> entry.toString().trim()
+                        }
+                        if (text.isNotEmpty() && !text.equals("null", ignoreCase = true) && text !in items) {
+                            items.add(text)
+                        }
+                    }
+                    if (items.isNotEmpty()) return items.joinToString(", ")
+                }
+                is JSONObject -> {
+                    val text = extractFirstNonBlankString(raw, "name", "title", "value", "label")
+                    if (text.isNotEmpty()) return text
+                }
+                is Boolean -> Unit
+                else -> {
+                    val text = raw.toString().trim()
+                    if (text.isNotEmpty() && !text.equals("null", ignoreCase = true)) {
+                        return text
+                    }
+                }
+            }
+        }
+        return ""
+    }
+
+    private fun extractEpisodeInfo(ep: JSONObject): String {
+        val seasonRaw = extractFirstNonBlankString(ep, "season", "seasonNumber", "season_number", "season_num", "staffel")
+        val episodeRaw = extractFirstNonBlankString(ep, "episode", "episodeNumber", "episode_number", "episode_num", "folge")
+        val seasonNum = seasonRaw.toIntOrNull()?.takeIf { it > 0 }
+        val episodeNum = episodeRaw.toIntOrNull()?.takeIf { it > 0 }
+        if (seasonNum != null && episodeNum != null) {
+            return String.format(Locale.GERMAN, "S%02dE%02d", seasonNum, episodeNum)
+        }
+        if (seasonNum != null) return "Staffel $seasonNum"
+        if (episodeNum != null) return "Folge $episodeNum"
+        val label = extractFirstNonBlankString(ep, "episodeInfo", "episode_info", "episodeLabel", "episode_label", "part")
+        if (label.isNotEmpty()) return label
+        return listOf(seasonRaw, episodeRaw).filter { it.isNotEmpty() && it != "0" }.joinToString(" / ")
+    }
+
+    private fun extractEpgImageUrl(ep: JSONObject): String {
+        val imageKeys = arrayOf("image", "poster", "cover", "thumbnail", "thumb", "backdrop", "logo", "icon", "pic", "img")
+        for (key in imageKeys) {
+            if (!ep.has(key) || ep.isNull(key)) continue
+            val raw = ep.opt(key) ?: continue
+            val candidate = when (raw) {
+                is JSONObject -> extractFirstNonBlankString(raw, "src", "url", "href", "path")
+                is Boolean, is JSONArray -> ""
+                else -> raw.toString().trim()
+            }
+            if (candidate.startsWith("http://", ignoreCase = true) || candidate.startsWith("https://", ignoreCase = true)) {
+                return candidate
+            }
+        }
+        return ""
+    }
+
+    private fun extractExtraEpgDetails(
+        ep: JSONObject,
+        title: String,
+        description: String,
+        subtitle: String
+    ): List<Pair<String, String>> {
+        val result = mutableListOf<Pair<String, String>>()
+        val keys = ep.keys()
+        while (keys.hasNext() && result.size < 8) {
+            val key = keys.next()
+            val normalizedKey = key.lowercase(Locale.US)
+            if (normalizedKey in IGNORED_EPG_KEYS) continue
+            if (ep.isNull(key)) continue
+            val raw = ep.opt(key) ?: continue
+            if (raw is Boolean) continue
+            val text = when (raw) {
+                is JSONArray -> extractJsonListOrString(ep, key)
+                is JSONObject -> continue
+                else -> raw.toString().trim()
+            }
+            if (text.isEmpty() || text.length > 300 || text == "0") continue
+            if (text.equals("null", ignoreCase = true) || text.equals("false", ignoreCase = true)) continue
+            if (text.startsWith("http://", ignoreCase = true) || text.startsWith("https://", ignoreCase = true)) continue
+            if (text.equals(title, ignoreCase = true) ||
+                text.equals(description, ignoreCase = true) ||
+                (subtitle.isNotEmpty() && text.equals(subtitle, ignoreCase = true))
+            ) continue
+            result.add(formatEpgDetailLabel(key) to text)
+        }
+        return result
+    }
+
+    private fun formatEpgDetailLabel(rawKey: String): String {
+        return when (rawKey.lowercase(Locale.US)) {
+            "language", "lang", "sprache" -> "Sprache"
+            "audio" -> "Ton"
+            "video", "quality", "resolution" -> "Qualität"
+            "originaltitle", "original_title", "orig_title" -> "Originaltitel"
+            "writer", "writers", "author" -> "Autor"
+            "producer", "producers" -> "Produzent"
+            "composer", "music" -> "Musik"
+            "network", "channelname", "channel_name" -> "Sender"
+            "duration", "runtime", "length" -> "Laufzeit"
+            "tags", "keywords" -> "Stichwörter"
+            else -> rawKey
+                .replace('_', ' ')
+                .replace(Regex("([a-z])([A-Z])"), "$1 $2")
+                .trim()
+                .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.GERMAN) else it.toString() }
+        }
+    }
+
+    private val IGNORED_EPG_KEYS = setOf(
+        "id", "ids", "start", "stop", "end", "name", "title", "url", "channel", "channelid", "channel_id",
+        "description", "longdescription", "long_desc", "synopsis", "plot", "summary", "overview",
+        "shortdescription", "short_desc", "desc",
+        "category", "genre", "genres",
+        "subtitle", "sub_title", "episodetitle", "episode_title", "episodename", "episode_name", "sub",
+        "season", "seasonnumber", "season_number", "season_num", "staffel",
+        "episode", "episodenumber", "episode_number", "episode_num", "folge",
+        "episodeinfo", "episode_info", "episodelabel", "episode_label", "part",
+        "year", "releaseyear", "release_year", "airdate", "air_date", "originalairdate", "date",
+        "country", "countries",
+        "rating", "agerating", "age_rating", "parentalrating", "parental_rating", "fsk", "starrating", "star_rating",
+        "credits", "director", "directors", "actors", "actor", "cast", "starcast", "star_cast", "performers", "presenter", "host",
+        "image", "poster", "cover", "thumbnail", "thumb", "backdrop", "logo", "icon", "pic", "img",
+        "islive", "is_live", "live", "progress", "timestamp", "ts", "utc", "duration_sec", "durationsec"
+    )
 
     private class HttpStatusException(val code: Int, message: String) : IOException(message)
 }

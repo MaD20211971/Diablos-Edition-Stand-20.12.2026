@@ -698,7 +698,8 @@ class KoolTvViewModel(
             channels = catalog.liveChannels,
             favoriteIds = prefs.favChannels,
             searchQuery = ui.liveSearchQuery,
-            nowEpochSec = epochSec
+            nowEpochSec = epochSec,
+            sortByStreamQuality = true
         )
 
         val moviesWithFav = catalog.movies.map { movie ->

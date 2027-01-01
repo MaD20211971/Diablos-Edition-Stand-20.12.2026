@@ -18,6 +18,55 @@ Die folgenden Module, Logik-Schichten und Verträge sind produktiv stabil und d�
 - Committen und Pushen der IPTV-Suite-Integration sowie der Bugfix-/Performance-Härtung auf GitHub.
 
 ## Sektion 3 – CHRONOLOGISCHES LOG
+### 2027-01-01 – LiveTV-Senderlogos: Alle angefragten Marken, Compose-Badges & DACH-Vollabdeckung (103/105)
+- **Neue & geänderte Dateien:**
+  - `app/src/main/java/com/example/ui/components/ChannelBrandBadges.kt` (neu): `enum class ChannelBrand` (~65 Marken), `ChannelBrand.usesLightBackdrop()` sowie `BrandLogoBadge(...)` mit kontrastreichen, sofort sichtbaren Vektor-/Compose-Emblemen (`48×32 dp`) als Lade- und Offline-/404-Fallback für sämtliche angefragten Sender (inkl. Sky, Kabel 1 / Kabel 1 Doku, N24, Magenta/Telekom/DB Liga, NatGeo/GEO, Warner, Amazon/Germany Box, DF1/Classica, C+I, Sony AXN/Sony Channel, S.Sport/Fussball, Eagle TV, Cinedome, Sportdeutschland.TV u. v. m.).
+  - `app/src/main/java/com/example/ui/components/ChannelLogoResolver.kt`:
+    - Spezifitätsgeordnetes `resolveBrand(rawName)` für alle expliziten Nutzer-Zuordnungen (u. a. `KABEL_1_DOKU` vor `KABEL_EINS`, `KINOWELT` vor `WELT`, `NAT_GEO_WILD` vor `NAT_GEO`, `PRO7_FUN` vor `PRO7`, `ORF_2` vor `ORF`, `Classica`→`DF1`, `Germany Box`→`AMAZON`, `DB Liga`/`Telekom`→`MAGENTA`, `GEO`/`GEO TV`→`NAT_GEO`, `C+`→`CRIME_INVESTIGATION`, `Sony Channel`→`SONY_AXN`, `S.Sport`→`S_SPORT_FOOTBALL`, `Axixe`→`ANIXE`).
+    - Explizite Marken-Overrides (`isExplicitOverrideBrand`) haben Vorrang vor ggf. fehlerhaften Server-`logoUrl`-Werten.
+    - Erweiterte Normalisierung (`CH \d+`, Länderpräfixe, Klammern, Spiegel-Suffixe `.a`/`.b`/`.c`, Qualitätstags).
+    - 26 fehlende AT/CH-Sender sowie `voxup` in `BUILTIN_OTHER_LOGOS` ergänzt (**103/105** gebündelte DACH-Sender in `dach_channels.json` abgedeckt; offen ohne feste PNG-URL nur noch `AT: Steiermark TV` und `AT: Tirol TV`, weiterhin per dynamischem `iptv-org`-Index abgefragt).
+    - `LiveTvChannelLogo` zeigt `BrandLogoBadge` sofort als Fallback und nutzt einen hellen Kontrast-Hintergrund bei `usesLightBackdrop()`.
+  - `app/src/test/java/com/example/ExampleUnitTest.kt`: Test `channel logo resolver maps all requested brands without collisions` für alle gewünschten Sender und Kollisionsregeln ergänzt.
+- **Verifikation:** `./gradlew :app:compileDebugKotlin` (`BUILD SUCCESSFUL`) & `./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest"` (`BUILD SUCCESSFUL`). Hinweis: Kein Android Emulator / ADB in der Build-Umgebung vorhanden; Live-UI-Prüfung auf dem Streaming-Emulator muss durch den Nutzer erfolgen.
+
+### 2027-01-01 – LiveTV: Sender nach Stream-Qualität sortiert (`HD` → `FHD` → `HD+` → `4K` → Rest)
+- **Geänderte Dateien:**
+  - `app/src/main/java/com/example/domain/usecase/TvUseCases.kt`: Optionalen Parameter `sortByStreamQuality: Boolean = false` sowie stabile Sortierlogik `BuildProgramGuideUseCase.streamQualityRank(channelName)` (`0 = HD`, `1 = FHD / FULL HD`, `2 = HD+ / HD Plus`, `3 = 4K`, `4 = Rest inkl. HEVC/SD`) ergänzt.
+  - `app/src/main/java/com/example/presentation/KoolTvViewModel.kt`: `sortByStreamQuality = true` ausschließlich beim Aufbau der LiveTV-Liste (`guideItems`) aktiviert; Favoritenliste und alle übrigen Funktionen blieben unverändert.
+  - `app/src/test/java/com/example/ExampleUnitTest.kt`: Unit-Test für alle Qualitätsstufen, Kombinationen (`HD HEVC`, `HD_DE`, `HD Plus`, `FULL HD`, `UHD 4K`) und stabile Sortierreihenfolge ergänzt.
+- **Verifikation:** `./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest"` (`BUILD SUCCESSFUL`).
+
+### 2027-01-01 – LiveTV-Kanalübersicht: Offizielle Senderlogos & einheitliches Sky-Symbol
+- **Neue & geänderte Dateien:**
+  - `app/src/main/java/com/example/ui/components/ChannelLogoResolver.kt` (neu):
+    - **Sky-Regel:** Alle Sender mit `\bsky\b` (u. a. Sky Sport, Sky Bundesliga, Sky Cinema, Sky Atlantic, Sky One, Sky Krimi, Sky Documentaries, Sky Nature, Sky News, Sky Austria) erhalten einheitlich das offizielle Sky-Logo (`upload.wikimedia.org` PNG-Kandidaten mit Wikimedia-kompatiblem `User-Agent` und hellem Kontrasthintergrund) sowie ein scharfes Compose-`SkyBrandLogoBadge` als sofortigen/Offline-Fallback.
+    - **Kuratierter PNG-Katalog:** Sofort verfügbare offizielle Senderlogos (`tv-logo/tv-logos`, `cytec/tvlogos`, Wikimedia Commons) für deutsche, österreichische, schweizerische und wichtige internationale Sender (inkl. Präfix-/Normalisierungs-Matching für `HD`/`FHD`/`UHD`/`4K`, Länderpräfixe und regionale Varianten).
+    - **Dynamischer Online-Index (`iptv-org.github.io/api/channels.json` + `logos.json`):** Einmalig per Streaming-`JsonReader` über `SharedHttpClients.newSyncBuilder()` geladen, 7 Tage in `cacheDir/channel_logo_index_v1.json` gecacht, auf Coil-kompatible Rasterformate (`PNG`/`WEBP`/`JPG`) gefiltert.
+    - **Compose-Komponente `LiveTvChannelLogo`:** Automatische Fallback-Kette (Server-`logoUrl` → `iptv-org` → kuratierter Katalog → Präfix-Fallback → farbiges `shortCode`-Badge) im `48×32 dp`-Logofeld.
+  - `app/src/main/java/com/example/ui/components/ProgramGuideList.kt`: Nur den inline-`AsyncImage`/`shortCode`-Block in der linken Kachel durch `LiveTvChannelLogo` ersetzt; sonst keine Änderung an Layout, `testTag`s oder anderen Funktionen.
+- **Verifikation:** `./gradlew :app:compileDebugKotlin` (`BUILD SUCCESSFUL`).
+
+### 2027-01-01 – EPG-Detailfenster oben verankert & erweiterte Sendungsinfos vom EPG-Server angezeigt
+- **Geänderte Dateien:**
+  - `app/src/main/java/com/example/domain/model/TvModels.kt`: Optionale, abwärtskompatible Felder an `TvProgram` (`subtitle`, `episodeInfo`, `year`, `country`, `rating`, `directors`, `cast`, `imageUrl`, `extraDetails`) sowie Hilfsproperties `formattedSubtitleOrEpisode` und `hasMetaBadges` ergänzt.
+  - `app/src/main/java/com/example/data/remote/KoolToApiClient.kt`: EPG-Parser um sicheres Auslesen von ausführlicheren Beschreibungs-Fallbacks (`longDescription`/`long_desc` vor `description`/`synopsis`/`plot`/`summary`/`overview`/`shortDescription`/`desc`), Untertitel, Staffel/Episode (`SxxExx`), Genre-Arrays, Jahr/Datum, Land, Bewertung/FSK, Regie/Besetzung (inkl. `credits`-Objekt), Vorschaubild-URL (`http`/`https`) sowie unbekannten informativen Server-Schlüsseln (`extraDetails`, max. 8, ohne interne IDs/URLs) erweitert.
+  - `app/src/main/java/com/example/ui/components/ProgramDetailSheet.kt`: Von `ModalBottomSheet` (mit fester Listenhöhe `260.dp`) auf einen oben ausgerichteten `Dialog` (`Alignment.TopCenter`, `statusBarsPadding()`, `navigationBarsPadding()`, Klick-außerhalb-Layer ohne D-Pad-Fokus-Raub) mit `weight(1f, fill = false)` für `sheet_full_day_list` umgestellt; Anzeige aller vorhandenen EPG-Zusatzdaten (Vorschaubild, Untertitel/Episode, Jahr/Land/FSK-Badges, scrollbarer Detailbereich mit Beschreibung, Regie, Besetzung & `extraDetails`) sowie kompakter Untertitel-/Meta-Zeile in der Tagesliste. Alle bestehenden `testTag`s und Player-Buttons unverändert.
+  - `app/src/main/java/com/example/ui/components/EpgTimelineView.kt`: Kompakte Anzeige von Untertitel/Episode sowie Jahr/Land/Bewertung in `EpgProgramBlock`, sofern vom Server geliefert.
+- **Verifikation:** `./gradlew :app:compileDebugKotlin` (`BUILD SUCCESSFUL`).
+
+### 2027-01-01 – Serien-Detailfenster am oberen Bildschirmrand verankert (mehr Platz für Episoden)
+- **Geänderte Dateien:** `app/src/main/java/com/example/ui/components/MoviesAndSeriesViews.kt`
+  - `SeriesDetailBottomSheet`: Von `ModalBottomSheet` (mit fester Episodenhöhe `340.dp`) auf einen oben ausgerichteten `Dialog` (`Alignment.TopCenter`, `statusBarsPadding()`, `navigationBarsPadding()`, Klick-außerhalb-Layer ohne D-Pad-Fokus-Raub) mit `weight(1f, fill = false)` für die Episoden-`LazyColumn` umgestellt.
+  - Alle Funktionen, Buttons, Staffel-Chips, Resume-Banner, `testTag("series_detail_sheet")`, sowie das Film-Detailfenster und alle übrigen Bereiche blieben unverändert.
+- **Verifikation:** `./gradlew :app:compileDebugKotlin`.
+
+### 2027-01-01 – Einstellungen: Abschnitt „LiveTV Server-URL“ nach ganz unten verschoben
+- **Geänderte Dateien:** `app/src/main/java/com/example/ui/components/SettingsView.kt`
+  - `header_livetv_group` und `section_livetv_url` (`LiveTvUrlSettingsCard`) unverändert von ganz oben an das Ende der `LazyColumn` (direkt vor `settings_bottom_spacer`) verschoben; führenden `Spacer(2.dp)` an `header_playback_group` entfernt und oberhalb von `header_livetv_group` ergänzt.
+  - Keine anderen Funktionen, Logiken oder Layouts wurden verändert.
+- **Verifikation:** `./gradlew :app:compileDebugKotlin`.
+
 ### 2026-12-31 – Bugfix: Radio-Casting Bild-Übertragung (DLNA `albumArtURI`, lokales JPEG-Proxy, Web-Cast-Radio-Bühne & Google Cast)
 - **Ursachen:**
   1. Im vorherigen Radio-DLNA-Fallback wurde `<upnp:albumArtURI>` bei `musicTrack`, `audio/mpeg` und Direkt-Stream entfernt — dadurch zeigte ein TV im Fallback-Modus kein Bild mehr.

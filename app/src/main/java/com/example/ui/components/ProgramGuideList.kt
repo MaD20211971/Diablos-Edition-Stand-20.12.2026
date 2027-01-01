@@ -547,24 +547,10 @@ fun ChannelProgramCard(
                         maxLines = 1
                     )
                     Spacer(modifier = Modifier.height(5.dp))
-                    if (item.channel.logoUrl.isNotBlank()) {
-                        AsyncImage(
-                            model = item.channel.logoUrl,
-                            contentDescription = item.channel.name,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                        )
-                    } else {
-                        Text(
-                            text = item.channel.shortCode,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isTuned) TextIvory else CinemaCrimsonBright,
-                            maxLines = 1
-                        )
-                    }
+                    LiveTvChannelLogo(
+                        channel = item.channel,
+                        isTuned = isTuned
+                    )
                     Spacer(modifier = Modifier.height(6.dp))
                     Surface(
                         color = if (isTuned) CinemaCrimson else CharcoalElevated,

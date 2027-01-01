@@ -234,26 +234,8 @@ fun SettingsScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Sektion 0: LiveTV URL
-            item(key = "header_livetv_group") {
-                SectionTitleRow(
-                    title = stringResource(R.string.settings_livetv_section_title)
-                )
-            }
-
-            item(key = "section_livetv_url") {
-                LiveTvUrlSettingsCard(
-                    activeUrl = liveTvBaseUrl,
-                    statusMessage = liveTvUrlStatusMessage,
-                    isStatusError = liveTvUrlIsError,
-                    onSaveUrl = onSetLiveTvBaseUrl,
-                    onResetUrl = onResetLiveTvBaseUrl
-                )
-            }
-
             // Sektion 1: Wiedergabe & Katalog
             item(key = "header_playback_group") {
-                Spacer(modifier = Modifier.height(2.dp))
                 SectionTitleRow(
                     title = "Wiedergabe",
                     countBadge = "V.7.0"
@@ -578,6 +560,24 @@ fun SettingsScreen(
                         onTriggerPortalSync = onTriggerPortalSync
                     )
                 }
+            }
+
+            // Letzte Sektion: LiveTV Server-URL
+            item(key = "header_livetv_group") {
+                Spacer(modifier = Modifier.height(2.dp))
+                SectionTitleRow(
+                    title = stringResource(R.string.settings_livetv_section_title)
+                )
+            }
+
+            item(key = "section_livetv_url") {
+                LiveTvUrlSettingsCard(
+                    activeUrl = liveTvBaseUrl,
+                    statusMessage = liveTvUrlStatusMessage,
+                    isStatusError = liveTvUrlIsError,
+                    onSaveUrl = onSetLiveTvBaseUrl,
+                    onResetUrl = onResetLiveTvBaseUrl
+                )
             }
 
             item(key = "settings_bottom_spacer") {

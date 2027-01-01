@@ -23,14 +23,15 @@ class BuildProgramGuideUseCase(
         channels: List<TvChannel>,
         favoriteIds: Set<String>,
         searchQuery: String,
-        nowEpochSec: Long
+        nowEpochSec: Long,
+        sortByStreamQuality: Boolean = false
     ): List<ChannelWithSchedule> {
         if (channels.isEmpty()) return emptyList()
         if (channels.size < OFFLOAD_THRESHOLD) {
-            return buildGuide(channels, favoriteIds, searchQuery, nowEpochSec)
+            return buildGuide(channels, favoriteIds, searchQuery, nowEpochSec, sortByStreamQuality)
         }
         return withContext(defaultDispatcher) {
-            buildGuide(channels, favoriteIds, searchQuery, nowEpochSec)
+            buildGuide(channels, favoriteIds, searchQuery, nowEpochSec, sortByStreamQuality)
         }
     }
 
@@ -38,7 +39,8 @@ class BuildProgramGuideUseCase(
         channels: List<TvChannel>,
         favoriteIds: Set<String>,
         searchQuery: String,
-        nowEpochSec: Long
+        nowEpochSec: Long,
+        sortByStreamQuality: Boolean
     ): List<ChannelWithSchedule> {
         val trimmedQuery = searchQuery.trim().lowercase()
         val hasQuery = trimmedQuery.isNotEmpty()
@@ -74,11 +76,31 @@ class BuildProgramGuideUseCase(
                 )
             )
         }
-        return result
+        return if (sortByStreamQuality && result.size > 1) {
+            result.sortedBy { streamQualityRank(it.channel.name) }
+        } else {
+            result
+        }
     }
 
-    private companion object {
-        const val OFFLOAD_THRESHOLD = 200
+    companion object {
+        private const val OFFLOAD_THRESHOLD = 200
+        private val HD_PLUS_REGEX = Regex("(?i)(?:(?<![a-z0-9])hd\\s*\\+(?![a-z0-9])|(?<![a-z0-9])hd\\s*plus(?![a-z0-9]))")
+        private val FHD_REGEX = Regex("(?i)(?:(?<![a-z0-9])fhd(?![a-z0-9])|(?<![a-z0-9])full\\s*-?\\s*hd(?![a-z0-9+]))")
+        private val HD_REGEX = Regex("(?i)(?<![a-z0-9])hd(?![a-z0-9+])")
+        private val FOUR_K_REGEX = Regex("(?i)(?<![a-z0-9])4k(?![a-z0-9])")
+
+        /**
+         * Returns sort rank by stream quality label in the channel title:
+         * 0 = HD, 1 = FHD, 2 = HD+, 3 = 4K, 4 = Rest (incl. HEVC/SD/unlabelled).
+         */
+        fun streamQualityRank(channelName: String): Int = when {
+            HD_PLUS_REGEX.containsMatchIn(channelName) -> 2
+            FHD_REGEX.containsMatchIn(channelName) -> 1
+            HD_REGEX.containsMatchIn(channelName) -> 0
+            FOUR_K_REGEX.containsMatchIn(channelName) -> 3
+            else -> 4
+        }
     }
 }
 
