@@ -578,14 +578,35 @@ fun NexusPlayerDock(
     LaunchedEffect(context) {
         com.example.player.VideoDecoderSupport.ensureInitialized(context)
         com.example.player.LiveBufferSettings.ensureInitialized(context)
+        com.example.player.timeshift.TimeshiftSettings.ensureInitialized(context)
     }
     val globalRenderSurfaceMode by com.example.player.VideoDecoderSupport.renderSurfaceMode.collectAsStateWithLifecycle()
     val decoderRebuildRevision by com.example.player.VideoDecoderSupport.decoderRebuildRevision.collectAsStateWithLifecycle()
     val liveBufferMode by com.example.player.LiveBufferSettings.bufferMode.collectAsStateWithLifecycle()
     val liveBufferRebuildRevision by com.example.player.LiveBufferSettings.bufferRebuildRevision.collectAsStateWithLifecycle()
+    val timeshiftStatus by com.example.player.timeshift.TimeshiftManager.status.collectAsStateWithLifecycle()
+    val timeshiftConfigRevision by com.example.player.timeshift.TimeshiftSettings.configRevision.collectAsStateWithLifecycle()
 
     var exoPlayer by remember(context) {
         mutableStateOf<ExoPlayer?>(KoolTvPlaybackEngine.currentPlayerOrNull())
+    }
+
+    val handleTimeshiftAwarePlayPause: (ExoPlayer) -> Unit = { player ->
+        if (currentStream.isLive && !currentStream.isRadio && timeshiftStatus.isActive) {
+            if (player.isPlaying || player.playWhenReady) {
+                com.example.player.timeshift.TimeshiftManager.onPlayerPaused(
+                    owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP,
+                    player = player
+                )
+            } else {
+                com.example.player.timeshift.TimeshiftManager.onPlayerResumed(
+                    owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP,
+                    player = player
+                )
+            }
+        } else {
+            if (player.isPlaying) player.pause() else player.play()
+        }
     }
 
     LaunchedEffect(decoderRebuildRevision) {
@@ -597,6 +618,17 @@ fun NexusPlayerDock(
     LaunchedEffect(liveBufferRebuildRevision) {
         if (liveBufferRebuildRevision > 0 && currentStream.isLive && !currentStream.isRadio && KoolTvPlaybackEngine.currentPlayerOrNull() != null) {
             exoPlayer = KoolTvPlaybackEngine.recreatePlayerForLiveBufferChange(context)
+        }
+    }
+
+    var lastAppliedTimeshiftRevision by remember { mutableStateOf(timeshiftConfigRevision) }
+    LaunchedEffect(timeshiftConfigRevision) {
+        if (timeshiftConfigRevision != lastAppliedTimeshiftRevision) {
+            lastAppliedTimeshiftRevision = timeshiftConfigRevision
+            if (currentStream.isLive && !currentStream.isRadio && KoolTvPlaybackEngine.currentPlayerOrNull() != null) {
+                exoPlayer = KoolTvPlaybackEngine.recreatePlayerForLiveBufferChange(context)
+                validationNonce++
+            }
         }
     }
 
@@ -619,10 +651,17 @@ fun NexusPlayerDock(
         }
         playerError = null
         val existingPlayer = KoolTvPlaybackEngine.currentPlayerOrNull()
+        val existingUri = existingPlayer?.currentMediaItem?.localConfiguration?.uri?.toString()
+        val matchesSameStream = existingUri == stream.streamUrl ||
+            (stream.isLive && !stream.isRadio &&
+                com.example.player.timeshift.TimeshiftManager.isActiveSessionForChannel(
+                    owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP,
+                    channelKey = "${stream.id}|${stream.streamUrl}"
+                ))
         val isAlreadyReadySameStream = existingPlayer != null &&
             existingPlayer.playbackState == Player.STATE_READY &&
             existingPlayer.playerError == null &&
-            existingPlayer.currentMediaItem?.localConfiguration?.uri?.toString() == stream.streamUrl
+            matchesSameStream
         if (isAlreadyReadySameStream && validationNonce == 0) {
             exoPlayer = existingPlayer
             isPlaying = existingPlayer.isPlaying
@@ -766,6 +805,12 @@ fun NexusPlayerDock(
                 liveWindowDurationMs = if (winDur > 0L && winDur != C.TIME_UNSET) winDur else 0L
                 val liveOff = activePlayer.currentLiveOffset
                 currentLiveOffsetMs = if (liveOff >= 0L && liveOff != C.TIME_UNSET) liveOff else -1L
+                if (!currentStream.isRadio) {
+                    com.example.player.timeshift.TimeshiftManager.samplePlaybackState(
+                        owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP,
+                        player = activePlayer
+                    )
+                }
             } else {
                 isDynamicLiveWindow = false
                 liveWindowDurationMs = 0L
@@ -955,6 +1000,25 @@ fun NexusPlayerDock(
                 }
                 val isBehindLive = error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
                 val active = currentStream
+                val currentItemUri = activePlayer.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
+                if (active.isLive && com.example.player.timeshift.TimeshiftStreamProxy.isLocalLoopbackUrl(currentItemUri)) {
+                    val directFallbackUrl = com.example.player.timeshift.TimeshiftManager.consumeDirectFallbackOnProxyError(
+                        context = context,
+                        owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP
+                    )
+                    if (!directFallbackUrl.isNullOrBlank()) {
+                        playerError = null
+                        isBuffering = true
+                        liveRecoveryNotice = null
+                        exoPlayer = KoolTvPlaybackEngine.prepareAndPlay(
+                            context = context,
+                            stream = active.copy(streamUrl = directFallbackUrl),
+                            backgroundEnabled = backgroundPlaybackEnabled,
+                            cacheLimitMb = cacheSizeLimitMb
+                        )
+                        return
+                    }
+                }
                 if (active.isLive && attemptLiveAutoRecovery(isBehindLive)) {
                     return
                 }
@@ -1014,12 +1078,29 @@ fun NexusPlayerDock(
                         if (posMs >= 5_000L) {
                             currentVodProgressCallback(currentStream, posMs, durMs, false)
                         }
+                    } else if (!currentStream.isRadio &&
+                        com.example.player.timeshift.TimeshiftManager.isActiveForOwner(
+                            com.example.player.timeshift.TimeshiftOwner.MAIN_APP
+                        )
+                    ) {
+                        KoolTvPlaybackEngine.ensureServiceRunning(context)
                     }
                     KoolTvPlaybackEngine.pauseOnBackgroundIfNeeded()
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     if (!backgroundPlaybackEnabled && wasPlayingBeforeBackground && !currentNetworkBlocked) {
-                        activePlayer.play()
+                        if (currentStream.isLive && !currentStream.isRadio &&
+                            com.example.player.timeshift.TimeshiftManager.isActiveForOwner(
+                                com.example.player.timeshift.TimeshiftOwner.MAIN_APP
+                            )
+                        ) {
+                            com.example.player.timeshift.TimeshiftManager.onPlayerResumed(
+                                owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP,
+                                player = activePlayer
+                            )
+                        } else {
+                            activePlayer.play()
+                        }
                     }
                     wasPlayingBeforeBackground = false
                     isPlaying = activePlayer.isPlaying
@@ -1128,16 +1209,34 @@ fun NexusPlayerDock(
             when (event.key) {
                 Key.MediaPlayPause, Key.Spacebar -> {
                     exoPlayer?.let { player ->
-                        if (player.isPlaying) player.pause() else player.play()
+                        handleTimeshiftAwarePlayPause(player)
                     }
                     true
                 }
                 Key.MediaPlay -> {
-                    exoPlayer?.play()
+                    exoPlayer?.let { player ->
+                        if (currentStream.isLive && !currentStream.isRadio && timeshiftStatus.isActive) {
+                            com.example.player.timeshift.TimeshiftManager.onPlayerResumed(
+                                owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP,
+                                player = player
+                            )
+                        } else {
+                            player.play()
+                        }
+                    }
                     true
                 }
                 Key.MediaPause -> {
-                    exoPlayer?.pause()
+                    exoPlayer?.let { player ->
+                        if (currentStream.isLive && !currentStream.isRadio && timeshiftStatus.isActive) {
+                            com.example.player.timeshift.TimeshiftManager.onPlayerPaused(
+                                owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP,
+                                player = player
+                            )
+                        } else {
+                            player.pause()
+                        }
+                    }
                     true
                 }
                 Key.MediaFastForward, Key.MediaSkipForward -> {
@@ -1504,6 +1603,29 @@ fun NexusPlayerDock(
                                         currentLiveOffsetMs = currentLiveOffsetMs,
                                         modifier = Modifier.testTag("player_live_buffer_badge")
                                     )
+                                    if (!stream.isRadio) {
+                                        com.example.player.timeshift.TimeshiftStatusBadge(
+                                            status = timeshiftStatus,
+                                            onJumpToLive = {
+                                                com.example.player.timeshift.TimeshiftManager.jumpToLive(
+                                                    owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP,
+                                                    player = exoPlayer
+                                                )
+                                            },
+                                            testTag = "player_timeshift_status_badge"
+                                        )
+                                        if (timeshiftStatus.isDelayedFromLive) {
+                                            com.example.player.timeshift.TimeshiftJumpToLiveChip(
+                                                onJumpToLive = {
+                                                    com.example.player.timeshift.TimeshiftManager.jumpToLive(
+                                                        owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP,
+                                                        player = exoPlayer
+                                                    )
+                                                },
+                                                testTag = "player_timeshift_jump_live_chip"
+                                            )
+                                        }
+                                    }
                                 }
 
                                 Surface(
@@ -1526,6 +1648,10 @@ fun NexusPlayerDock(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (stream.isLive && !stream.isRadio) {
+                                    com.example.player.timeshift.TimeshiftProfileQuickChip(
+                                        owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP,
+                                        testTag = "player_timeshift_profile_chip"
+                                    )
                                     com.example.player.LiveBufferQuickCycleChip(
                                         testTag = "player_live_buffer_cycle_chip"
                                     )
@@ -1700,11 +1826,36 @@ fun NexusPlayerDock(
                                     }
                                 }
 
+                                if (stream.isLive && !stream.isRadio && timeshiftStatus.isProxySupported) {
+                                    IconButton(
+                                        onClick = {
+                                            overlayInteractionTick++
+                                            com.example.player.timeshift.TimeshiftManager.seekBy(
+                                                owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP,
+                                                player = exoPlayer,
+                                                deltaMs = -10_000L
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .background(ObsidianSurface.copy(alpha = 0.85f))
+                                            .dpadFocusableRing(CircleShape, ElectricCyan)
+                                            .testTag("player_timeshift_back_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Replay10,
+                                            contentDescription = "10 Sekunden zurückspulen",
+                                            tint = TextPrimaryDark
+                                        )
+                                    }
+                                }
+
                                 IconButton(
                                     onClick = {
                                         overlayInteractionTick++
                                         val player = exoPlayer ?: return@IconButton
-                                        if (player.isPlaying) player.pause() else player.play()
+                                        handleTimeshiftAwarePlayPause(player)
                                     },
                                     modifier = Modifier
                                         .size(52.dp)
@@ -1720,6 +1871,31 @@ fun NexusPlayerDock(
                                         contentDescription = "Play/Pause",
                                         tint = ElectricCyan
                                     )
+                                }
+
+                                if (stream.isLive && !stream.isRadio && timeshiftStatus.isProxySupported) {
+                                    IconButton(
+                                        onClick = {
+                                            overlayInteractionTick++
+                                            com.example.player.timeshift.TimeshiftManager.seekBy(
+                                                owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP,
+                                                player = exoPlayer,
+                                                deltaMs = 10_000L
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .background(ObsidianSurface.copy(alpha = 0.85f))
+                                            .dpadFocusableRing(CircleShape, ElectricCyan)
+                                            .testTag("player_timeshift_forward_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Forward10,
+                                            contentDescription = "10 Sekunden vorspulen",
+                                            tint = TextPrimaryDark
+                                        )
+                                    }
                                 }
 
                                 if (stream.isLive) {
@@ -2205,7 +2381,7 @@ fun NexusPlayerDock(
                         IconButton(
                             onClick = {
                                 val player = exoPlayer ?: return@IconButton
-                                if (player.isPlaying) player.pause() else player.play()
+                                handleTimeshiftAwarePlayPause(player)
                             },
                             modifier = Modifier
                                 .size(48.dp)
@@ -2469,6 +2645,19 @@ fun NexusPlayerDock(
                                             currentLiveOffsetMs = currentLiveOffsetMs,
                                             modifier = Modifier.testTag("player_live_buffer_badge")
                                         )
+                                        if (!stream.isRadio) {
+                                            com.example.player.timeshift.TimeshiftStatusBadge(
+                                                status = timeshiftStatus,
+                                                compact = true,
+                                                onJumpToLive = {
+                                                    com.example.player.timeshift.TimeshiftManager.jumpToLive(
+                                                        owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP,
+                                                        player = exoPlayer
+                                                    )
+                                                },
+                                                testTag = "player_timeshift_status_badge"
+                                            )
+                                        }
                                     }
 
                                     Surface(
@@ -2627,7 +2816,7 @@ fun NexusPlayerDock(
                                     IconButton(
                                         onClick = {
                                             val player = exoPlayer ?: return@IconButton
-                                            if (player.isPlaying) player.pause() else player.play()
+                                            handleTimeshiftAwarePlayPause(player)
                                         },
                                         modifier = Modifier
                                             .size(48.dp)
@@ -3136,6 +3325,19 @@ fun NexusPlayerDock(
                                         currentLiveOffsetMs = currentLiveOffsetMs,
                                         modifier = Modifier.testTag("player_live_buffer_badge")
                                     )
+                                    if (!stream.isRadio) {
+                                        com.example.player.timeshift.TimeshiftStatusBadge(
+                                            status = timeshiftStatus,
+                                            compact = true,
+                                            onJumpToLive = {
+                                                com.example.player.timeshift.TimeshiftManager.jumpToLive(
+                                                    owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP,
+                                                    player = exoPlayer
+                                                )
+                                            },
+                                            testTag = "player_timeshift_status_badge"
+                                        )
+                                    }
                                 }
 
                                 Surface(
@@ -3195,7 +3397,7 @@ fun NexusPlayerDock(
                         IconButton(
                             onClick = {
                                 val player = exoPlayer ?: return@IconButton
-                                if (player.isPlaying) player.pause() else player.play()
+                                handleTimeshiftAwarePlayPause(player)
                             },
                             modifier = Modifier.testTag("nexus_play_pause_button")
                         ) {

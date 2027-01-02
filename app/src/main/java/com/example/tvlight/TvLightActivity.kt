@@ -229,13 +229,18 @@ class TvLightActivity : ComponentActivity() {
             val state = viewModel.uiState.value
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
             val isDisplayOff = pm?.isInteractive == false
-            if (isDisplayOff ||
+            val keepPlayingInBackground = isDisplayOff ||
                 state.settings.backgroundPlaybackEnabled ||
                 state.settings.preventStandbyEnabled ||
                 state.playerState.isRecordingMp4
-            ) {
+            val isTimeshiftActive = com.example.player.timeshift.TimeshiftManager.isActiveForOwner(
+                com.example.player.timeshift.TimeshiftOwner.TV_LIGHT
+            )
+            if (keepPlayingInBackground || isTimeshiftActive) {
                 TvPlayerManager.ensureForegroundServiceStarted(applicationContext)
-                TvPlayerManager.onScreenTurnedOff(applicationContext)
+                if (keepPlayingInBackground) {
+                    TvPlayerManager.onScreenTurnedOff(applicationContext)
+                }
             }
         }
     }

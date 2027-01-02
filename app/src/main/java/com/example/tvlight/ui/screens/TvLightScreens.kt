@@ -1511,6 +1511,13 @@ fun RemoteAndSettingsSectionContent(
         }
 
         item {
+            com.example.player.timeshift.TimeshiftSettingsCard(
+                owner = com.example.player.timeshift.TimeshiftOwner.TV_LIGHT,
+                isEnglish = false
+            )
+        }
+
+        item {
             SettingToggleRowCard(
                 title = "Virtuelles TV-Steuerkreuz auf dem Bildschirm anzeigen",
                 subtitle = "Blendet bei Bedarf ein interaktives D-Pad für Touch-Bedienung ein (standardmäßig ausgeblendet für freie Sicht).",

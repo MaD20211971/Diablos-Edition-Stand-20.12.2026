@@ -257,6 +257,13 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            com.example.player.timeshift.TimeshiftManager.clearOnAppExit(applicationContext)
+        }
+        super.onDestroy()
+    }
 }
 
 @Composable

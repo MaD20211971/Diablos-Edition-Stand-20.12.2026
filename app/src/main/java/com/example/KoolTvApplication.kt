@@ -37,6 +37,7 @@ class KoolTvApplication : Application(), ImageLoaderFactory {
         super.onCreate()
         networkReachabilityMonitor.start()
         KoolTvPlaybackEngine.networkReachabilityMonitor = networkReachabilityMonitor
+        com.example.player.timeshift.TimeshiftManager.clearOnAppStart(this)
     }
 
     override fun newImageLoader(): ImageLoader {

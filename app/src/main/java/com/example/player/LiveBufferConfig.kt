@@ -429,6 +429,10 @@ fun isPlaylistOrManifestUri(
     isLiveStream: Boolean = false
 ): Boolean {
     if (uri == null) return true
+    val host = uri.host?.lowercase().orEmpty()
+    if (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+        return true
+    }
     val raw = uri.toString().trim()
     val lowerRaw = raw.lowercase()
     val lowerPath = (uri.path ?: "").lowercase()

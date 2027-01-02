@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -97,6 +98,12 @@ object KoolTvPlaybackEngine {
     @Volatile
     private var activeLiveBufferMode: LiveBufferMode? = null
 
+    @Volatile
+    private var activeTimeshiftProfile: com.example.player.timeshift.TimeshiftProfile? = null
+
+    @Volatile
+    private var activeTimeshiftEnabled: Boolean = true
+
     private val decoderDiagnosticsListener = VideoDecoderDiagnosticsListener()
 
     private val httpDataSourceFactory: PooledOkHttpStreamDataSource.Factory =
@@ -137,14 +144,21 @@ object KoolTvPlaybackEngine {
         val appContext = context.applicationContext
         VideoDecoderSupport.ensureInitialized(appContext)
         LiveBufferSettings.ensureInitialized(appContext)
+        com.example.player.timeshift.TimeshiftSettings.ensureInitialized(appContext)
         val targetLimitMb = cacheLimitMb.coerceAtLeast(0)
         val targetDecoderMode = VideoDecoderSupport.effectiveMode()
         val targetLiveBufferMode = LiveBufferSettings.currentMode()
+        val targetTimeshiftProfile = com.example.player.timeshift.TimeshiftSettings.currentProfile(
+            com.example.player.timeshift.TimeshiftOwner.MAIN_APP
+        )
+        val targetTimeshiftEnabled = com.example.player.timeshift.TimeshiftSettings.isEnabled()
         val existingPlayer = exoPlayer
         if (existingPlayer != null &&
             activeLoadControlLimitMb == targetLimitMb &&
             activeDecoderMode == targetDecoderMode &&
-            activeLiveBufferMode == targetLiveBufferMode
+            activeLiveBufferMode == targetLiveBufferMode &&
+            activeTimeshiftProfile == targetTimeshiftProfile &&
+            activeTimeshiftEnabled == targetTimeshiftEnabled
         ) {
             return existingPlayer
         }
@@ -168,19 +182,33 @@ object KoolTvPlaybackEngine {
         activeBufferProfile = profile
         activeDecoderMode = targetDecoderMode
         activeLiveBufferMode = targetLiveBufferMode
+        activeTimeshiftProfile = targetTimeshiftProfile
+        activeTimeshiftEnabled = targetTimeshiftEnabled
 
-        val loadControl = DefaultLoadControl.Builder()
-            .setAllocator(DefaultAllocator(true, 128 * 1024))
-            .setBufferDurationsMs(
-                profile.minBufferMs,
-                profile.maxBufferMs,
-                profile.bufferForPlaybackMs,
-                profile.bufferForPlaybackAfterRebufferMs
+        val loadControl = if (targetTimeshiftEnabled) {
+            com.example.player.timeshift.TimeshiftManager.buildLoadControl(
+                profile = targetTimeshiftProfile,
+                deviceMemoryClassMb = memoryClassMb,
+                fallbackMinBufferMs = profile.minBufferMs,
+                fallbackMaxBufferMs = profile.maxBufferMs,
+                fallbackPlaybackMs = profile.bufferForPlaybackMs,
+                fallbackAfterRebufferMs = profile.bufferForPlaybackAfterRebufferMs,
+                fallbackBackBufferMs = profile.backBufferDurationMs
             )
-            .setTargetBufferBytes(profile.targetRamBufferBytes)
-            .setPrioritizeTimeOverSizeThresholds(profile.prioritizeTimeOverSizeThresholds)
-            .setBackBuffer(profile.backBufferDurationMs, profile.retainBackBufferFromKeyframe)
-            .build()
+        } else {
+            DefaultLoadControl.Builder()
+                .setAllocator(DefaultAllocator(true, 128 * 1024))
+                .setBufferDurationsMs(
+                    profile.minBufferMs,
+                    profile.maxBufferMs,
+                    profile.bufferForPlaybackMs,
+                    profile.bufferForPlaybackAfterRebufferMs
+                )
+                .setTargetBufferBytes(profile.targetRamBufferBytes)
+                .setPrioritizeTimeOverSizeThresholds(profile.prioritizeTimeOverSizeThresholds)
+                .setBackBuffer(profile.backBufferDurationMs, profile.retainBackBufferFromKeyframe)
+                .build()
+        }
 
         val livePlaybackSpeedControl = DefaultLivePlaybackSpeedControl.Builder()
             .setProportionalControlFactor(0.03f)
@@ -205,13 +233,19 @@ object KoolTvPlaybackEngine {
                 .build()
         }
 
+        val loadErrorPolicy = if (targetTimeshiftEnabled) {
+            com.example.player.timeshift.TimeshiftManager.buildLoadErrorHandlingPolicy(targetTimeshiftProfile)
+        } else {
+            ResilientLiveLoadErrorHandlingPolicy()
+        }
+
         val mediaSourceFactory = DefaultMediaSourceFactory(buildDynamicDataSourceFactory(appContext))
             .setLiveTargetOffsetMs(profile.liveTargetOffsetMs)
             .setLiveMinOffsetMs(profile.liveMinOffsetMs)
             .setLiveMaxOffsetMs(profile.liveMaxOffsetMs)
             .setLiveMinSpeed(LiveBufferProfile.LIVE_MIN_PLAYBACK_SPEED)
             .setLiveMaxSpeed(LiveBufferProfile.LIVE_MAX_PLAYBACK_SPEED)
-            .setLoadErrorHandlingPolicy(ResilientLiveLoadErrorHandlingPolicy())
+            .setLoadErrorHandlingPolicy(loadErrorPolicy)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -334,10 +368,36 @@ object KoolTvPlaybackEngine {
                 return Result.failure(err)
             }
         }
+        val streamForPlayback = if (validatedStream.isLive && !validatedStream.isRadio && !validatedStream.isLocalOfflineMedia()) {
+            val timeshiftResult = com.example.player.timeshift.TimeshiftManager.prepareLiveStream(
+                context = context,
+                owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP,
+                channelKey = "${validatedStream.id}|${validatedStream.streamUrl}",
+                streamUrl = validatedStream.streamUrl,
+                headers = validatedStream.headers,
+                isRadio = false,
+                isLocal = false,
+                mimeHint = validatedStream.mimeType,
+                defaultUserAgent = "MediaHubMX/2"
+            )
+            when (timeshiftResult) {
+                is com.example.player.timeshift.TimeshiftPrepareResult.Proxied -> validatedStream.copy(
+                    streamUrl = timeshiftResult.localUrl,
+                    mimeType = timeshiftResult.mimeType
+                )
+                is com.example.player.timeshift.TimeshiftPrepareResult.Fallback -> validatedStream
+            }
+        } else {
+            com.example.player.timeshift.TimeshiftManager.stopAndClear(
+                context = context,
+                owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP
+            )
+            validatedStream
+        }
         val player = withContext(Dispatchers.Main.immediate) {
             prepareAndPlay(
                 context = context,
-                stream = validatedStream,
+                stream = streamForPlayback,
                 backgroundEnabled = backgroundEnabled,
                 cacheLimitMb = cacheLimitMb
             )
@@ -364,9 +424,10 @@ object KoolTvPlaybackEngine {
         }
         val isLocalUri = stream.streamUrl.startsWith("file://", ignoreCase = true) ||
             stream.streamUrl.startsWith("content://", ignoreCase = true)
+        val isLocalLoopbackProxy = com.example.player.timeshift.TimeshiftStreamProxy.isLocalLoopbackUrl(stream.streamUrl)
         activeStreamIsLive = stream.isLive && !stream.isRadio
         activeStreamRootUrl = stream.streamUrl
-        useDiskCacheForCurrentStream = !isLocalUri && !stream.isRadio && this.cacheLimitMb > 0
+        useDiskCacheForCurrentStream = !isLocalUri && !isLocalLoopbackProxy && !stream.isRadio && this.cacheLimitMb > 0
 
         val player = getOrCreatePlayer(context)
 
@@ -404,8 +465,10 @@ object KoolTvPlaybackEngine {
                     put("Icy-MetaData", "1")
                 }
             }
-            httpDataSourceFactory.setUserAgent(ua)
-            httpDataSourceFactory.setDefaultRequestProperties(effectiveHeaders)
+            httpDataSourceFactory.setUserAgent(if (isLocalLoopbackProxy) "DiablosTimeshift/1.0" else ua)
+            httpDataSourceFactory.setDefaultRequestProperties(
+                if (isLocalLoopbackProxy) emptyMap() else effectiveHeaders
+            )
 
             val mediaItemBuilder = MediaItem.Builder()
                 .setUri(stream.streamUrl)
@@ -440,11 +503,26 @@ object KoolTvPlaybackEngine {
             }
             if (stream.isLive && !stream.isRadio) {
                 val activeProfile = activeBufferProfile
+                val targetOffset = if (isLocalLoopbackProxy) {
+                    minOf(activeProfile?.liveTargetOffsetMs ?: 8_000L, 8_000L)
+                } else {
+                    activeProfile?.liveTargetOffsetMs ?: LiveBufferProfile.LIVE_TARGET_OFFSET_MS
+                }
+                val minOffset = if (isLocalLoopbackProxy) {
+                    1_000L
+                } else {
+                    activeProfile?.liveMinOffsetMs ?: LiveBufferProfile.LIVE_MIN_OFFSET_MS
+                }
+                val maxOffset = if (isLocalLoopbackProxy) {
+                    maxOf(activeProfile?.liveMaxOffsetMs ?: 60_000L, 120_000L)
+                } else {
+                    activeProfile?.liveMaxOffsetMs ?: LiveBufferProfile.LIVE_MAX_OFFSET_MS
+                }
                 mediaItemBuilder.setLiveConfiguration(
                     MediaItem.LiveConfiguration.Builder()
-                        .setTargetOffsetMs(activeProfile?.liveTargetOffsetMs ?: LiveBufferProfile.LIVE_TARGET_OFFSET_MS)
-                        .setMinOffsetMs(activeProfile?.liveMinOffsetMs ?: LiveBufferProfile.LIVE_MIN_OFFSET_MS)
-                        .setMaxOffsetMs(activeProfile?.liveMaxOffsetMs ?: LiveBufferProfile.LIVE_MAX_OFFSET_MS)
+                        .setTargetOffsetMs(targetOffset)
+                        .setMinOffsetMs(minOffset)
+                        .setMaxOffsetMs(maxOffset)
                         .setMinPlaybackSpeed(LiveBufferProfile.LIVE_MIN_PLAYBACK_SPEED)
                         .setMaxPlaybackSpeed(LiveBufferProfile.LIVE_MAX_PLAYBACK_SPEED)
                         .build()
@@ -460,7 +538,11 @@ object KoolTvPlaybackEngine {
             activeStreamKey = streamKey
         }
 
-        if (backgroundEnabled) {
+        val keepServiceAlive = backgroundEnabled ||
+            com.example.player.timeshift.TimeshiftManager.isActiveForOwner(
+                com.example.player.timeshift.TimeshiftOwner.MAIN_APP
+            )
+        if (keepServiceAlive) {
             ensureServiceRunning(context)
         }
         return player
@@ -478,7 +560,18 @@ object KoolTvPlaybackEngine {
     @Synchronized
     fun pauseOnBackgroundIfNeeded() {
         if (!isBackgroundPlaybackEnabled) {
-            exoPlayer?.pause()
+            val player = exoPlayer
+            if (com.example.player.timeshift.TimeshiftManager.isActiveForOwner(
+                    com.example.player.timeshift.TimeshiftOwner.MAIN_APP
+                )
+            ) {
+                com.example.player.timeshift.TimeshiftManager.onPlayerPaused(
+                    owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP,
+                    player = player
+                )
+            } else {
+                player?.pause()
+            }
         }
     }
 
@@ -497,6 +590,10 @@ object KoolTvPlaybackEngine {
     @Synchronized
     fun stopPlayback(context: Context) {
         activeStreamKey = null
+        com.example.player.timeshift.TimeshiftManager.stopAndClear(
+            context = context,
+            owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP
+        )
         exoPlayer?.let { player ->
             runCatching {
                 player.pause()
@@ -518,6 +615,8 @@ object KoolTvPlaybackEngine {
         activeStreamIsLive = false
         activeLoadControlLimitMb = -1
         activeBufferProfile = null
+        activeTimeshiftProfile = null
+        com.example.player.timeshift.TimeshiftManager.clearOnAppExit(context)
         stopVlcProxyBridge(context)
         runCatching {
             context.applicationContext.stopService(
@@ -598,10 +697,13 @@ object KoolTvPlaybackEngine {
 class KoolTvPlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onCreate() {
         super.onCreate()
         ensureNotificationChannel()
+        acquireStandbyLocks()
 
         setMediaNotificationProvider(
             DefaultMediaNotificationProvider.Builder(this)
@@ -628,6 +730,7 @@ class KoolTvPlaybackService : MediaSessionService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureNotificationChannel()
+        acquireStandbyLocks()
         promoteToForegroundSafely()
         return super.onStartCommand(intent, flags, startId)
     }
@@ -638,17 +741,23 @@ class KoolTvPlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
-        if (!KoolTvPlaybackEngine.isBackgroundPlaybackEnabled ||
-            player == null ||
-            !player.playWhenReady ||
-            player.playbackState == Player.STATE_IDLE ||
-            player.playbackState == Player.STATE_ENDED
+        val timeshiftActive = com.example.player.timeshift.TimeshiftManager.isActiveForOwner(
+            com.example.player.timeshift.TimeshiftOwner.MAIN_APP
+        )
+        if (!timeshiftActive && (
+            !KoolTvPlaybackEngine.isBackgroundPlaybackEnabled ||
+                player == null ||
+                !player.playWhenReady ||
+                player.playbackState == Player.STATE_IDLE ||
+                player.playbackState == Player.STATE_ENDED
+            )
         ) {
             stopSelf()
         }
     }
 
     override fun onDestroy() {
+        releaseStandbyLocks()
         runCatching {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         }
@@ -657,6 +766,45 @@ class KoolTvPlaybackService : MediaSessionService() {
         KoolTvPlaybackEngine.detachSession(session)
         runCatching { session?.release() }
         super.onDestroy()
+    }
+
+    private fun acquireStandbyLocks() {
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm != null && (wakeLock == null || wakeLock?.isHeld == false)) {
+                wakeLock = pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "DiablosEdition::PlaybackWakeLock"
+                ).apply {
+                    setReferenceCounted(false)
+                    acquire(6L * 60L * 60L * 1_000L)
+                }
+            }
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            if (wm != null && (wifiLock == null || wifiLock?.isHeld == false)) {
+                @Suppress("DEPRECATION")
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm.createWifiLock(mode, "DiablosEdition::PlaybackWifiLock").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        }
+    }
+
+    private fun releaseStandbyLocks() {
+        runCatching {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        }
+        wakeLock = null
+        runCatching {
+            wifiLock?.let { if (it.isHeld) it.release() }
+        }
+        wifiLock = null
     }
 
     private fun promoteToForegroundSafely() {

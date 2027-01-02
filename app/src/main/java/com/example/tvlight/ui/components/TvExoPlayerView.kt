@@ -205,15 +205,26 @@ fun TvExoPlayerView(
 
     LaunchedEffect(context) {
         com.example.player.VideoDecoderSupport.ensureInitialized(context)
+        com.example.player.timeshift.TimeshiftSettings.ensureInitialized(context)
     }
     val renderSurfaceMode by com.example.player.VideoDecoderSupport.renderSurfaceMode.collectAsStateWithLifecycle()
     val decoderRebuildRevision by com.example.player.VideoDecoderSupport.decoderRebuildRevision.collectAsStateWithLifecycle()
+    val timeshiftStatus by com.example.player.timeshift.TimeshiftManager.status.collectAsStateWithLifecycle()
+    val timeshiftConfigRevision by com.example.player.timeshift.TimeshiftSettings.configRevision.collectAsStateWithLifecycle()
     var activeCpuCanvasRef by remember { mutableStateOf<com.example.player.CpuVideoCanvasView?>(null) }
+
+    var lastAppliedDecoderRevision by remember { mutableStateOf(decoderRebuildRevision) }
+    var lastAppliedTimeshiftRevision by remember { mutableStateOf(timeshiftConfigRevision) }
+    var isPreparingTimeshift by remember { mutableStateOf(false) }
 
     // Use the persistent app-wide ExoPlayer singleton so rotating the phone NEVER interrupts playback
     var exoPlayer by remember { mutableStateOf(TvPlayerManager.getOrCreatePlayer(context)) }
-    LaunchedEffect(decoderRebuildRevision) {
-        if (decoderRebuildRevision > 0) {
+    LaunchedEffect(decoderRebuildRevision, timeshiftConfigRevision) {
+        if (decoderRebuildRevision != lastAppliedDecoderRevision ||
+            timeshiftConfigRevision != lastAppliedTimeshiftRevision
+        ) {
+            lastAppliedDecoderRevision = decoderRebuildRevision
+            lastAppliedTimeshiftRevision = timeshiftConfigRevision
             activeCpuCanvasRef?.attachPlayer(null)
             val rebuilt = TvPlayerManager.recreatePlayerForDecoderChange(context)
             exoPlayer = rebuilt
@@ -230,8 +241,8 @@ fun TvExoPlayerView(
     val activeRecording = playerState.activeRecording
 
     // Bind media item whenever the channel, stream URL, or selected MP4 recording changes — clear previous frame and play immediately!
-    LaunchedEffect(playerState.currentStreamUrl, channel.id, activeRecording?.id, activeRecording?.playbackUri) {
-        val targetUri = activeRecording?.playbackUri
+    LaunchedEffect(playerState.currentStreamUrl, channel.id, activeRecording?.id, activeRecording?.playbackUri, timeshiftConfigRevision) {
+        val rawTargetUri = activeRecording?.playbackUri
             ?: playerState.currentStreamUrl.ifBlank { channel.primaryStreamUrl }
         val targetMediaId = if (activeRecording != null) {
             "rec_${activeRecording.id}"
@@ -239,8 +250,44 @@ fun TvExoPlayerView(
             channel.id
         }
 
-        if (targetUri.isNotBlank()) {
+        if (rawTargetUri.isNotBlank()) {
             TvPlayerManager.ensureForegroundServiceStarted(context)
+            var resolvedMimeType: String? = null
+            val targetUri = if (activeRecording == null) {
+                isPreparingTimeshift = true
+                try {
+                    when (
+                        val tsResult = com.example.player.timeshift.TimeshiftManager.prepareLiveStream(
+                            context = context,
+                            owner = com.example.player.timeshift.TimeshiftOwner.TV_LIGHT,
+                            channelKey = "${channel.id}|$rawTargetUri",
+                            streamUrl = rawTargetUri,
+                            headers = mapOf(
+                                "Referer" to "https://www.2ix2.com/",
+                                "Origin" to "https://www.2ix2.com"
+                            ),
+                            isRadio = false,
+                            isLocal = false,
+                            defaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+                        )
+                    ) {
+                        is com.example.player.timeshift.TimeshiftPrepareResult.Proxied -> {
+                            resolvedMimeType = tsResult.mimeType
+                            tsResult.localUrl
+                        }
+                        is com.example.player.timeshift.TimeshiftPrepareResult.Fallback -> tsResult.directUrl
+                    }
+                } finally {
+                    isPreparingTimeshift = false
+                }
+            } else {
+                isPreparingTimeshift = false
+                com.example.player.timeshift.TimeshiftManager.stopAndClear(
+                    context = context,
+                    owner = com.example.player.timeshift.TimeshiftOwner.TV_LIGHT
+                )
+                rawTargetUri
+            }
             val currentUri = exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString()
             val currentMediaId = exoPlayer.currentMediaItem?.mediaId
             if (currentUri != targetUri || currentMediaId != targetMediaId) {
@@ -259,12 +306,14 @@ fun TvExoPlayerView(
                         .setArtworkUri(Uri.parse(channel.logoUrl))
                         .build()
                 }
-                val mediaItem = MediaItem.Builder()
+                val mediaItemBuilder = MediaItem.Builder()
                     .setUri(targetUri)
                     .setMediaId(targetMediaId)
                     .setMediaMetadata(metadata)
-                    .build()
-                exoPlayer.setMediaItem(mediaItem, true)
+                if (!resolvedMimeType.isNullOrBlank()) {
+                    mediaItemBuilder.setMimeType(resolvedMimeType)
+                }
+                exoPlayer.setMediaItem(mediaItemBuilder.build(), true)
                 exoPlayer.playWhenReady = true
                 exoPlayer.prepare()
                 exoPlayer.play()
@@ -279,10 +328,34 @@ fun TvExoPlayerView(
         }
     }
 
-    // Synchronize Play/Pause
+    // Periodically sample Timeshift ringbuffer usage & live delay
+    LaunchedEffect(exoPlayer, channel.id, activeRecording?.id) {
+        if (activeRecording != null) return@LaunchedEffect
+        while (true) {
+            delay(1_000L)
+            com.example.player.timeshift.TimeshiftManager.samplePlaybackState(
+                owner = com.example.player.timeshift.TimeshiftOwner.TV_LIGHT,
+                player = exoPlayer
+            )
+        }
+    }
+
+    // Synchronize Play/Pause (Pause keeps recording into the Timeshift ringbuffer)
     LaunchedEffect(playerState.isPlaying) {
         TvPlayerManager.isUserPlaying = playerState.isPlaying
-        if (exoPlayer.playWhenReady != playerState.isPlaying) {
+        if (activeRecording == null && timeshiftStatus.isActive) {
+            if (playerState.isPlaying) {
+                com.example.player.timeshift.TimeshiftManager.onPlayerResumed(
+                    owner = com.example.player.timeshift.TimeshiftOwner.TV_LIGHT,
+                    player = exoPlayer
+                )
+            } else {
+                com.example.player.timeshift.TimeshiftManager.onPlayerPaused(
+                    owner = com.example.player.timeshift.TimeshiftOwner.TV_LIGHT,
+                    player = exoPlayer
+                )
+            }
+        } else if (exoPlayer.playWhenReady != playerState.isPlaying) {
             exoPlayer.playWhenReady = playerState.isPlaying
             if (playerState.isPlaying) {
                 exoPlayer.play()
@@ -392,11 +465,38 @@ fun TvExoPlayerView(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val currentUri = exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
+                if (com.example.player.timeshift.TimeshiftStreamProxy.isLocalLoopbackUrl(currentUri)) {
+                    val directUrl = com.example.player.timeshift.TimeshiftManager.consumeDirectFallbackOnProxyError(
+                        context = context,
+                        owner = com.example.player.timeshift.TimeshiftOwner.TV_LIGHT
+                    )
+                    if (!directUrl.isNullOrBlank()) {
+                        val metadata = MediaMetadata.Builder()
+                            .setTitle(channel.name)
+                            .setSubtitle(channel.currentShow)
+                            .setArtworkUri(Uri.parse(channel.logoUrl))
+                            .build()
+                        val directItem = MediaItem.Builder()
+                            .setUri(directUrl)
+                            .setMediaId(channel.id)
+                            .setMediaMetadata(metadata)
+                            .build()
+                        TvPlayerManager.isUserPlaying = true
+                        exoPlayer.stop()
+                        exoPlayer.setMediaItem(directItem, true)
+                        exoPlayer.playWhenReady = true
+                        exoPlayer.prepare()
+                        exoPlayer.play()
+                        return
+                    }
+                }
                 onStreamError("Stream-Hinweis (${error.errorCodeName}) – wechsle auf Ersatz-Server")
             }
         }
         exoPlayer.addListener(listener)
 
+        var wasPlayingBeforeBackground = false
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             val act = context as? Activity
             val isChangingConfig = act?.isChangingConfigurations == true
@@ -412,6 +512,9 @@ fun TvExoPlayerView(
                 Lifecycle.Event.ON_STOP -> {
                     val isFinishingOrExiting = act?.isFinishing == true || TvPlayerManager.isShuttingDown
                     if (!isChangingConfig && !inPip && !isFinishingOrExiting) {
+                        val isTimeshiftActive = com.example.player.timeshift.TimeshiftManager.isActiveForOwner(
+                            com.example.player.timeshift.TimeshiftOwner.TV_LIGHT
+                        )
                         val keepPlayingInBackground = isDisplayOff ||
                             playerState.isBackgroundPlaybackEnabled ||
                             playerState.isPreventStandbyEnabled ||
@@ -420,17 +523,39 @@ fun TvExoPlayerView(
                         if (keepPlayingInBackground) {
                             TvPlayerManager.ensureForegroundServiceStarted(context)
                             TvPlayerManager.onScreenTurnedOff(context)
+                        } else if (isTimeshiftActive) {
+                            wasPlayingBeforeBackground = exoPlayer.isPlaying || exoPlayer.playWhenReady
+                            TvPlayerManager.ensureForegroundServiceStarted(context)
+                            com.example.player.timeshift.TimeshiftManager.onPlayerPaused(
+                                owner = com.example.player.timeshift.TimeshiftOwner.TV_LIGHT,
+                                player = exoPlayer
+                            )
                         } else {
                             runCatching { exoPlayer.pause() }
                         }
                     }
                 }
                 Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
-                    if (!TvPlayerManager.isShuttingDown && playerState.isPlaying) {
-                        runCatching {
-                            if (!exoPlayer.isPlaying) {
-                                exoPlayer.playWhenReady = true
-                                exoPlayer.play()
+                    if (!TvPlayerManager.isShuttingDown) {
+                        val isTimeshiftActive = com.example.player.timeshift.TimeshiftManager.isActiveForOwner(
+                            com.example.player.timeshift.TimeshiftOwner.TV_LIGHT
+                        )
+                        if (isTimeshiftActive && wasPlayingBeforeBackground) {
+                            wasPlayingBeforeBackground = false
+                            com.example.player.timeshift.TimeshiftManager.onPlayerResumed(
+                                owner = com.example.player.timeshift.TimeshiftOwner.TV_LIGHT,
+                                player = exoPlayer
+                            )
+                        } else if (playerState.isPlaying &&
+                            (!isTimeshiftActive || !com.example.player.timeshift.TimeshiftManager.isPausedByUser(
+                                com.example.player.timeshift.TimeshiftOwner.TV_LIGHT
+                            ))
+                        ) {
+                            runCatching {
+                                if (!exoPlayer.isPlaying) {
+                                    exoPlayer.playWhenReady = true
+                                    exoPlayer.play()
+                                }
                             }
                         }
                     }
@@ -552,7 +677,7 @@ fun TvExoPlayerView(
         }
 
         // Buffering Indicator
-        if (playerState.isBuffering || playerState.isResolvingPageStream) {
+        if (playerState.isBuffering || playerState.isResolvingPageStream || isPreparingTimeshift) {
             Surface(
                 color = Color(0xFF050505).copy(alpha = 0.85f),
                 shape = RoundedCornerShape(18.dp),
@@ -679,15 +804,28 @@ fun TvExoPlayerView(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Surface(
-                                    color = if (activeRecording != null) TvGoldenFocus else TvEmeraldLive,
-                                    shape = RoundedCornerShape(6.dp)
-                                ) {
-                                    Text(
-                                        text = if (activeRecording != null) "▶ AUFNAHME MP4" else "● LIVE",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                                        color = TvOnPrimaryDark,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                if (activeRecording != null) {
+                                    Surface(
+                                        color = TvGoldenFocus,
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "▶ AUFNAHME MP4",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                            color = TvOnPrimaryDark,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                } else {
+                                    com.example.player.timeshift.TimeshiftStatusBadge(
+                                        status = timeshiftStatus,
+                                        onJumpToLive = {
+                                            com.example.player.timeshift.TimeshiftManager.jumpToLive(
+                                                owner = com.example.player.timeshift.TimeshiftOwner.TV_LIGHT,
+                                                player = exoPlayer
+                                            )
+                                        },
+                                        testTag = "tvlight_timeshift_status_badge"
                                     )
                                 }
                                 if (playerState.isRecordingMp4) {
@@ -764,6 +902,23 @@ fun TvExoPlayerView(
                                     )
                                 }
                             }
+                        }
+                        if (activeRecording == null && timeshiftStatus.isDelayedFromLive) {
+                            com.example.player.timeshift.TimeshiftJumpToLiveChip(
+                                onJumpToLive = {
+                                    com.example.player.timeshift.TimeshiftManager.jumpToLive(
+                                        owner = com.example.player.timeshift.TimeshiftOwner.TV_LIGHT,
+                                        player = exoPlayer
+                                    )
+                                },
+                                testTag = "tvlight_timeshift_jump_live_chip"
+                            )
+                        }
+                        if (activeRecording == null) {
+                            com.example.player.timeshift.TimeshiftProfileQuickChip(
+                                owner = com.example.player.timeshift.TimeshiftOwner.TV_LIGHT,
+                                testTag = "tvlight_timeshift_profile_chip"
+                            )
                         }
                         com.example.player.DecoderQuickToggleChip(
                             testTag = "tvlight_decoder_toggle_chip"
@@ -861,7 +1016,15 @@ fun TvExoPlayerView(
                         contentDescription = "10 Sekunden zurückspulen",
                         tag = "exo_rewind_10_button",
                         onClick = {
-                            exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+                            if (activeRecording == null && timeshiftStatus.isProxySupported) {
+                                com.example.player.timeshift.TimeshiftManager.seekBy(
+                                    owner = com.example.player.timeshift.TimeshiftOwner.TV_LIGHT,
+                                    player = exoPlayer,
+                                    deltaMs = -10_000L
+                                )
+                            } else {
+                                exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+                            }
                         }
                     )
 
@@ -889,7 +1052,15 @@ fun TvExoPlayerView(
                         contentDescription = "10 Sekunden vorspulen",
                         tag = "exo_forward_10_button",
                         onClick = {
-                            exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L)
+                            if (activeRecording == null && timeshiftStatus.isProxySupported) {
+                                com.example.player.timeshift.TimeshiftManager.seekBy(
+                                    owner = com.example.player.timeshift.TimeshiftOwner.TV_LIGHT,
+                                    player = exoPlayer,
+                                    deltaMs = 10_000L
+                                )
+                            } else {
+                                exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L)
+                            }
                         }
                     )
 
@@ -1060,12 +1231,19 @@ fun TvExoPlayerView(
                                 active = false,
                                 tag = "exo_live_edge_button",
                                 onClick = {
-                                    if (exoPlayer.isCurrentMediaItemLive) {
-                                        exoPlayer.seekToDefaultPosition()
+                                    if (activeRecording == null && timeshiftStatus.isProxySupported) {
+                                        com.example.player.timeshift.TimeshiftManager.jumpToLive(
+                                            owner = com.example.player.timeshift.TimeshiftOwner.TV_LIGHT,
+                                            player = exoPlayer
+                                        )
                                     } else {
-                                        exoPlayer.prepare()
+                                        if (exoPlayer.isCurrentMediaItemLive) {
+                                            exoPlayer.seekToDefaultPosition()
+                                        } else {
+                                            exoPlayer.prepare()
+                                        }
+                                        exoPlayer.play()
                                     }
-                                    exoPlayer.play()
                                 }
                             )
                         }

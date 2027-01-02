@@ -131,6 +131,12 @@ object TvPlayerManager {
     @Volatile
     private var activeLiveBufferMode: com.example.player.LiveBufferMode? = null
 
+    @Volatile
+    private var activeTimeshiftProfile: com.example.player.timeshift.TimeshiftProfile? = null
+
+    @Volatile
+    private var activeTimeshiftEnabled: Boolean? = null
+
     private val decoderDiagnosticsListener = com.example.player.VideoDecoderDiagnosticsListener()
 
     @Volatile
@@ -183,15 +189,30 @@ object TvPlayerManager {
         val appContext = context.applicationContext
         com.example.player.VideoDecoderSupport.ensureInitialized(appContext)
         com.example.player.LiveBufferSettings.ensureInitialized(appContext)
+        com.example.player.timeshift.TimeshiftSettings.ensureInitialized(appContext)
         val targetMode = com.example.player.VideoDecoderSupport.effectiveMode()
         val targetBufferMode = com.example.player.LiveBufferSettings.currentMode()
+        val targetTimeshiftProfile = com.example.player.timeshift.TimeshiftSettings.currentProfile(
+            com.example.player.timeshift.TimeshiftOwner.TV_LIGHT
+        )
+        val targetTimeshiftEnabled = com.example.player.timeshift.TimeshiftSettings.isEnabled()
         val existing = exoPlayerInstance
-        if (existing != null && activeDecoderMode == targetMode && activeLiveBufferMode == targetBufferMode) {
+        if (existing != null &&
+            activeDecoderMode == targetMode &&
+            activeLiveBufferMode == targetBufferMode &&
+            activeTimeshiftProfile == targetTimeshiftProfile &&
+            activeTimeshiftEnabled == targetTimeshiftEnabled
+        ) {
             return existing
         }
         return synchronized(this) {
             val current = exoPlayerInstance
-            if (current != null && activeDecoderMode == targetMode && activeLiveBufferMode == targetBufferMode) {
+            if (current != null &&
+                activeDecoderMode == targetMode &&
+                activeLiveBufferMode == targetBufferMode &&
+                activeTimeshiftProfile == targetTimeshiftProfile &&
+                activeTimeshiftEnabled == targetTimeshiftEnabled
+            ) {
                 current
             } else {
                 if (current != null) {
@@ -204,7 +225,15 @@ object TvPlayerManager {
                 }
                 activeDecoderMode = targetMode
                 activeLiveBufferMode = targetBufferMode
-                buildExoPlayer(appContext, targetMode, targetBufferMode).also { player ->
+                activeTimeshiftProfile = targetTimeshiftProfile
+                activeTimeshiftEnabled = targetTimeshiftEnabled
+                buildExoPlayer(
+                    appContext = appContext,
+                    decoderMode = targetMode,
+                    liveBufferMode = targetBufferMode,
+                    timeshiftProfile = targetTimeshiftProfile,
+                    timeshiftEnabled = targetTimeshiftEnabled
+                ).also { player ->
                     exoPlayerInstance = player
                 }
             }
@@ -456,6 +485,12 @@ object TvPlayerManager {
             }
         }
         runCatching {
+            com.example.player.timeshift.TimeshiftManager.stopAndClear(
+                context = context,
+                owner = com.example.player.timeshift.TimeshiftOwner.TV_LIGHT
+            )
+        }
+        runCatching {
             activeScreenSurface = null
         }
         runCatching {
@@ -485,6 +520,12 @@ object TvPlayerManager {
             exoPlayerInstance = null
         }
         runCatching {
+            com.example.player.timeshift.TimeshiftManager.stopAndClear(
+                context = context,
+                owner = com.example.player.timeshift.TimeshiftOwner.TV_LIGHT
+            )
+        }
+        runCatching {
             activeScreenSurface = null
             activeTextureOutputSurface?.release()
             activeTextureOutputSurface = null
@@ -492,14 +533,20 @@ object TvPlayerManager {
             offscreenDrain = null
             activeDecoderMode = null
             activeLiveBufferMode = null
+            activeTimeshiftProfile = null
+            activeTimeshiftEnabled = null
         }
     }
 
     private fun buildExoPlayer(
         appContext: Context,
         decoderMode: com.example.player.VideoDecoderMode,
-        liveBufferMode: com.example.player.LiveBufferMode
+        liveBufferMode: com.example.player.LiveBufferMode,
+        timeshiftProfile: com.example.player.timeshift.TimeshiftProfile,
+        timeshiftEnabled: Boolean
     ): ExoPlayer {
+        val connectTimeoutMs = if (timeshiftEnabled) timeshiftProfile.connectTimeoutMs else 15_000
+        val readTimeoutMs = if (timeshiftEnabled) timeshiftProfile.readTimeoutMs else 15_000
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
             .setDefaultRequestProperties(
@@ -509,8 +556,8 @@ object TvPlayerManager {
                 )
             )
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(15_000)
+            .setConnectTimeoutMs(connectTimeoutMs)
+            .setReadTimeoutMs(readTimeoutMs)
 
         val dataSourceFactory = DefaultDataSource.Factory(appContext, httpDataSourceFactory)
         val extractorsFactory = DefaultExtractorsFactory()
@@ -519,16 +566,30 @@ object TvPlayerManager {
                     DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
             )
 
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                liveBufferMode.minBufferMs,
-                liveBufferMode.maxBufferMs,
-                1_200,
-                2_500
+        val loadControl = if (timeshiftEnabled) {
+            val memoryClassMb = runCatching {
+                val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+                am?.memoryClass ?: 256
+            }.getOrDefault(256)
+            com.example.player.timeshift.TimeshiftManager.buildLoadControl(
+                profile = timeshiftProfile,
+                deviceMemoryClassMb = memoryClassMb,
+                fallbackMinBufferMs = liveBufferMode.minBufferMs,
+                fallbackMaxBufferMs = liveBufferMode.maxBufferMs,
+                fallbackBackBufferMs = liveBufferMode.backBufferMs
             )
-            .setBackBuffer(liveBufferMode.backBufferMs, false)
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
+        } else {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    liveBufferMode.minBufferMs,
+                    liveBufferMode.maxBufferMs,
+                    1_200,
+                    2_500
+                )
+                .setBackBuffer(liveBufferMode.backBufferMs, false)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+        }
 
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
             .setLiveTargetOffsetMs(liveBufferMode.targetOffsetMs)
@@ -536,6 +597,13 @@ object TvPlayerManager {
             .setLiveMaxOffsetMs(liveBufferMode.maxOffsetMs)
             .setLiveMinSpeed(com.example.player.LiveBufferProfile.LIVE_MIN_PLAYBACK_SPEED)
             .setLiveMaxSpeed(com.example.player.LiveBufferProfile.LIVE_MAX_PLAYBACK_SPEED)
+            .apply {
+                if (timeshiftEnabled) {
+                    setLoadErrorHandlingPolicy(
+                        com.example.player.timeshift.TimeshiftManager.buildLoadErrorHandlingPolicy(timeshiftProfile)
+                    )
+                }
+            }
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -588,7 +656,11 @@ class TvMediaPlaybackService : MediaSessionService() {
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (TvPlayerManager.isShuttingDown) return
             val player = TvPlayerManager.currentPlayerOrNull() ?: return
-            if (TvPlayerManager.isUserPlaying) {
+            if (TvPlayerManager.isUserPlaying &&
+                !com.example.player.timeshift.TimeshiftManager.isPausedByUser(
+                    com.example.player.timeshift.TimeshiftOwner.TV_LIGHT
+                )
+            ) {
                 when (playbackState) {
                     Player.STATE_READY -> {
                         if (!player.isPlaying) {
@@ -613,7 +685,10 @@ class TvMediaPlaybackService : MediaSessionService() {
             if (TvPlayerManager.isShuttingDown) return
             val player = TvPlayerManager.currentPlayerOrNull() ?: return
             if (!playWhenReady && TvPlayerManager.isUserPlaying &&
-                reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+                reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST &&
+                !com.example.player.timeshift.TimeshiftManager.isPausedByUser(
+                    com.example.player.timeshift.TimeshiftOwner.TV_LIGHT
+                )
             ) {
                 player.playWhenReady = true
                 player.play()
@@ -698,7 +773,11 @@ class TvMediaPlaybackService : MediaSessionService() {
             while (isActive) {
                 delay(3_000L)
                 if (TvPlayerManager.isShuttingDown) break
-                if (TvPlayerManager.isUserPlaying) {
+                if (TvPlayerManager.isUserPlaying &&
+                    !com.example.player.timeshift.TimeshiftManager.isPausedByUser(
+                        com.example.player.timeshift.TimeshiftOwner.TV_LIGHT
+                    )
+                ) {
                     acquireStandbyLocks()
                     val player = TvPlayerManager.currentPlayerOrNull() ?: continue
                     runCatching {
@@ -835,7 +914,10 @@ class TvMediaPlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
-        if (player == null || !TvPlayerManager.isUserPlaying || player.mediaItemCount == 0) {
+        val timeshiftActive = com.example.player.timeshift.TimeshiftManager.isActiveForOwner(
+            com.example.player.timeshift.TimeshiftOwner.TV_LIGHT
+        )
+        if (!timeshiftActive && (player == null || !TvPlayerManager.isUserPlaying || player.mediaItemCount == 0)) {
             stopSelf()
         }
     }

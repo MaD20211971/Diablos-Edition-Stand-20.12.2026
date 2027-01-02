@@ -284,6 +284,13 @@ fun SettingsScreen(
                 com.example.player.LiveBufferSettingsCard(isEnglish = false)
             }
 
+            item(key = "section_timeshift") {
+                com.example.player.timeshift.TimeshiftSettingsCard(
+                    owner = com.example.player.timeshift.TimeshiftOwner.MAIN_APP,
+                    isEnglish = false
+                )
+            }
+
             item(key = "section_radio_autostart") {
                 RadioAutostartCard(
                     enabled = radioAutostartEnabled,
